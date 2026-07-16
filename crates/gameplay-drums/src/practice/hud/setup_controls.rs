@@ -1,6 +1,9 @@
 use bevy::ecs::system::SystemParam;
 use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
+use dtx_ui::widget::nav_legend::PromptBarUpdateSet;
+use game_shell::MouseIntent;
 
 use crate::practice::session::{LoopRegion, PrerollSetting, RATE_MAX, RATE_MIN, RATE_STEP};
 use crate::practice::{
@@ -445,6 +448,15 @@ pub fn nav_actions(
             }
         };
         actions.write(action);
+    }
+}
+
+pub fn report_practice_wheel_intent(
+    mut wheel: MessageReader<MouseWheel>,
+    mut mouse_intents: MessageWriter<MouseIntent>,
+) {
+    if wheel.read().any(|event| event.x != 0.0 || event.y != 0.0) {
+        mouse_intents.write(MouseIntent);
     }
 }
 
@@ -1023,11 +1035,23 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(OnEnter(game_shell::AppState::Performance), reset_selection)
         .add_systems(
             Update,
-            (preset_name_keyboard_input, space_accelerator, nav_actions)
+            (
+                preset_name_keyboard_input,
+                space_accelerator,
+                nav_actions,
+                report_practice_wheel_intent,
+            )
                 .chain()
                 .after(game_shell::NavRouterSet)
                 .run_if(crate::practice::practice_surface_open)
                 .before(apply_ui_actions),
+        )
+        .add_systems(
+            Update,
+            super::setup::sync_practice_prompt
+                .after(super::setup::ensure_setup_shell)
+                .before(PromptBarUpdateSet)
+                .run_if(crate::practice::practice_surface_open),
         )
         .add_systems(
             Update,

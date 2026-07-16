@@ -1,5 +1,9 @@
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
+use dtx_ui::widget::nav_legend::{
+    MouseGesture, PromptAction, PromptBar, PromptBarBundle, PromptSpec, PromptTrigger,
+};
+use game_shell::{MouseIntent, SystemVerb};
 
 use crate::practice::{PracticeDraft, PracticeFlow, PracticePhase, PracticeSession};
 
@@ -150,7 +154,6 @@ pub(super) struct PracticeShellGeometry(PracticeChromeGeometry);
 #[derive(Component, Debug, Clone, PartialEq)]
 pub(super) struct PracticeShellSignature {
     tab: PracticeTab,
-    focus: PracticeSurfaceFocus,
     ramp_rows: bool,
     saved_rows: bool,
     prompt: super::setup_controls::PracticePresetPrompt,
@@ -185,6 +188,9 @@ pub(super) struct PrimaryActionButton;
 
 #[derive(Component, Debug, Clone, Copy)]
 pub struct PracticeTabButton(pub PracticeTab);
+
+#[derive(Component)]
+pub(super) struct PracticePromptBar;
 
 #[derive(Component)]
 struct SetupContent;
@@ -290,7 +296,6 @@ pub(super) fn ensure_setup_shell(
     super::setup_controls::normalize_selection(&mut selection, &draft, &prompt);
     let signature = PracticeShellSignature {
         tab: *tab,
-        focus: *focus,
         ramp_rows: draft.trainer_mode() == crate::practice::PracticeTrainerMode::Ramp,
         saved_rows: matches!(draft.source, crate::practice::PracticeDraftSource::Saved(_)),
         prompt: prompt.clone(),
@@ -533,39 +538,173 @@ fn spawn_tab_chrome(
                     });
                 }
             });
-        spawn_text(
-            chrome,
-            practice_legend(mode, tab, focus),
-            dtx_ui::TypographyRole::Hint,
-            theme.text_secondary,
-        );
+        let mut prompts = PromptBarBundle::new(practice_prompt_spec(mode, tab, focus));
+        prompts.node.width = Val::Auto;
+        prompts.node.flex_grow = 1.0;
+        prompts.node.padding = UiRect::ZERO;
+        prompts.node.margin = UiRect::ZERO;
+        chrome.spawn((PracticePromptBar, prompts));
     });
 }
 
-fn practice_legend(
+pub fn practice_prompt_spec(
     mode: PracticeLayoutMode,
     tab: PracticeTab,
     focus: PracticeSurfaceFocus,
-) -> &'static str {
+) -> PromptSpec {
     if mode == PracticeLayoutMode::Split {
         return match focus {
-            PracticeSurfaceFocus::Settings => {
-                "SETTINGS FOCUS · Tab/FT Preview controls · HH/CY Move · HT/LT Adjust · BD Select · SD Back"
-            }
-            PracticeSurfaceFocus::Preview(_) => {
-                "PREVIEW FOCUS · Tab/FT Settings · HT/LT Choose control · BD Activate · SD Back"
-            }
+            PracticeSurfaceFocus::Settings => PromptSpec::new(vec![
+                PromptAction::new("Toggle Preview", [PromptTrigger::Verb(SystemVerb::NextTab)]),
+                PromptAction::new(
+                    "Move",
+                    [
+                        PromptTrigger::Verb(SystemVerb::NavigateUp),
+                        PromptTrigger::Verb(SystemVerb::NavigateDown),
+                    ],
+                ),
+                PromptAction::new(
+                    "Adjust",
+                    [
+                        PromptTrigger::Verb(SystemVerb::NavigateLeft),
+                        PromptTrigger::Verb(SystemVerb::NavigateRight),
+                    ],
+                ),
+                PromptAction::new("Select", [PromptTrigger::Verb(SystemVerb::Confirm)]),
+                PromptAction::new("Back", [PromptTrigger::Verb(SystemVerb::Back)]),
+                PromptAction::new("Select", [PromptTrigger::Mouse(MouseGesture::Click)]),
+                PromptAction::new("Scroll", [PromptTrigger::Mouse(MouseGesture::Wheel)]),
+                PromptAction::new("Set Loop", [PromptTrigger::Mouse(MouseGesture::Drag)]),
+            ]),
+            PracticeSurfaceFocus::Preview(_) => PromptSpec::new(vec![
+                PromptAction::new(
+                    "Toggle Settings",
+                    [PromptTrigger::Verb(SystemVerb::NextTab)],
+                ),
+                PromptAction::new(
+                    "Choose Control",
+                    [
+                        PromptTrigger::Verb(SystemVerb::NavigateLeft),
+                        PromptTrigger::Verb(SystemVerb::NavigateRight),
+                    ],
+                ),
+                PromptAction::new(
+                    "Activate",
+                    [
+                        PromptTrigger::Verb(SystemVerb::Confirm),
+                        PromptTrigger::Key(KeyCode::Space),
+                    ],
+                ),
+                PromptAction::new("Back", [PromptTrigger::Verb(SystemVerb::Back)]),
+                PromptAction::new("Activate", [PromptTrigger::Mouse(MouseGesture::Click)]),
+                PromptAction::new("Set Loop", [PromptTrigger::Mouse(MouseGesture::Drag)]),
+            ]),
         };
     }
     match tab {
-        PracticeTab::Setup => {
-            "HH/CY Focus · HT/LT Adjust · BD Select · SD Back · Keyboard arrows / Enter / Esc"
-        }
-        PracticeTab::Progress => {
-            "HH Previous tab · CY/FT Next tab · BD Setup · SD Back · Tab Next tab"
-        }
-        PracticeTab::Preview => {
-            "HT Previous bar · LT Next bar · BD Play/Pause · HH/CY Tabs · SD Back"
+        PracticeTab::Setup => PromptSpec::new(vec![
+            PromptAction::new(
+                "Move",
+                [
+                    PromptTrigger::Verb(SystemVerb::NavigateUp),
+                    PromptTrigger::Verb(SystemVerb::NavigateDown),
+                ],
+            ),
+            PromptAction::new(
+                "Adjust",
+                [
+                    PromptTrigger::Verb(SystemVerb::NavigateLeft),
+                    PromptTrigger::Verb(SystemVerb::NavigateRight),
+                ],
+            ),
+            PromptAction::new(
+                "Select",
+                [
+                    PromptTrigger::Verb(SystemVerb::Confirm),
+                    PromptTrigger::Key(KeyCode::Space),
+                ],
+            ),
+            PromptAction::new("Next Tab", [PromptTrigger::Verb(SystemVerb::NextTab)]),
+            PromptAction::new("Back", [PromptTrigger::Verb(SystemVerb::Back)]),
+            PromptAction::new("Select", [PromptTrigger::Mouse(MouseGesture::Click)]),
+            PromptAction::new("Scroll", [PromptTrigger::Mouse(MouseGesture::Wheel)]),
+            PromptAction::new("Set Loop", [PromptTrigger::Mouse(MouseGesture::Drag)]),
+        ]),
+        PracticeTab::Progress => PromptSpec::new(vec![
+            PromptAction::new(
+                "Previous Tab",
+                [
+                    PromptTrigger::Verb(SystemVerb::NavigateUp),
+                    PromptTrigger::Verb(SystemVerb::NavigateLeft),
+                ],
+            ),
+            PromptAction::new(
+                "Next Tab",
+                [
+                    PromptTrigger::Verb(SystemVerb::NavigateDown),
+                    PromptTrigger::Verb(SystemVerb::NavigateRight),
+                    PromptTrigger::Verb(SystemVerb::NextTab),
+                ],
+            ),
+            PromptAction::new(
+                "Setup",
+                [
+                    PromptTrigger::Verb(SystemVerb::Confirm),
+                    PromptTrigger::Key(KeyCode::Space),
+                ],
+            ),
+            PromptAction::new("Back", [PromptTrigger::Verb(SystemVerb::Back)]),
+            PromptAction::new("Select", [PromptTrigger::Mouse(MouseGesture::Click)]),
+            PromptAction::new("Scroll", [PromptTrigger::Mouse(MouseGesture::Wheel)]),
+        ]),
+        PracticeTab::Preview => PromptSpec::new(vec![
+            PromptAction::new(
+                "Previous Tab",
+                [PromptTrigger::Verb(SystemVerb::NavigateUp)],
+            ),
+            PromptAction::new(
+                "Next Tab",
+                [
+                    PromptTrigger::Verb(SystemVerb::NavigateDown),
+                    PromptTrigger::Verb(SystemVerb::NextTab),
+                ],
+            ),
+            PromptAction::new(
+                "Previous Bar",
+                [PromptTrigger::Verb(SystemVerb::NavigateLeft)],
+            ),
+            PromptAction::new("Next Bar", [PromptTrigger::Verb(SystemVerb::NavigateRight)]),
+            PromptAction::new(
+                "Play/Pause",
+                [
+                    PromptTrigger::Verb(SystemVerb::Confirm),
+                    PromptTrigger::Key(KeyCode::Space),
+                ],
+            ),
+            PromptAction::new("Back", [PromptTrigger::Verb(SystemVerb::Back)]),
+            PromptAction::new("Activate", [PromptTrigger::Mouse(MouseGesture::Click)]),
+            PromptAction::new("Set Loop", [PromptTrigger::Mouse(MouseGesture::Drag)]),
+        ]),
+    }
+}
+
+pub(super) fn sync_practice_prompt(
+    tab: Res<PracticeTab>,
+    focus: Res<PracticeSurfaceFocus>,
+    layouts: Query<Ref<PracticeSetupLayout>>,
+    mut bars: Query<&mut PromptBar, With<PracticePromptBar>>,
+) {
+    if !tab.is_changed() && !focus.is_changed() && !layouts.iter().any(|layout| layout.is_changed())
+    {
+        return;
+    }
+    let Ok(layout) = layouts.single() else {
+        return;
+    };
+    let spec = practice_prompt_spec(layout.0, *tab, *focus);
+    for mut bar in &mut bars {
+        if bar.spec != spec {
+            bar.spec = spec.clone();
         }
     }
 }
@@ -1206,9 +1345,12 @@ pub(super) fn setup_button_actions(
     adjusters: Query<(&Interaction, &SetupAdjustButton), Changed<Interaction>>,
     primary: Query<&Interaction, (With<PrimaryActionButton>, Changed<Interaction>)>,
     mut actions: MessageWriter<super::setup_controls::PracticeUiAction>,
+    mut mouse_intents: MessageWriter<MouseIntent>,
 ) {
+    let mut mouse_intent = false;
     for (interaction, row) in &rows {
         if *interaction == Interaction::Pressed {
+            mouse_intent = true;
             actions.write(super::setup_controls::PracticeUiAction::SelectItem(row.0));
             if matches!(
                 row.0,
@@ -1226,6 +1368,7 @@ pub(super) fn setup_button_actions(
     }
     for (interaction, adjuster) in &adjusters {
         if *interaction == Interaction::Pressed {
+            mouse_intent = true;
             actions.write(super::setup_controls::PracticeUiAction::SelectItem(
                 adjuster.item,
             ));
@@ -1236,8 +1379,12 @@ pub(super) fn setup_button_actions(
     }
     for interaction in &primary {
         if *interaction == Interaction::Pressed {
+            mouse_intent = true;
             actions.write(super::setup_controls::PracticeUiAction::StartOrContinue);
         }
+    }
+    if mouse_intent {
+        mouse_intents.write(MouseIntent);
     }
 }
 
@@ -1285,11 +1432,17 @@ const fn trainer_label(mode: crate::practice::PracticeTrainerMode) -> &'static s
 pub fn update_tab_selection(
     clicks: Query<(&Interaction, &PracticeTabButton), Changed<Interaction>>,
     mut actions: MessageWriter<super::setup_controls::PracticeUiAction>,
+    mut mouse_intents: MessageWriter<MouseIntent>,
 ) {
+    let mut mouse_intent = false;
     for (interaction, button) in &clicks {
         if *interaction == Interaction::Pressed {
+            mouse_intent = true;
             actions.write(super::setup_controls::PracticeUiAction::SelectTab(button.0));
         }
+    }
+    if mouse_intent {
+        mouse_intents.write(MouseIntent);
     }
 }
 
@@ -1342,4 +1495,35 @@ pub(super) fn reset_tab(
     *tab = PracticeTab::Setup;
     *focus = PracticeSurfaceFocus::Settings;
     *lifecycle = PracticeSurfaceLifecycle::default();
+}
+
+#[cfg(test)]
+mod prompt_tests {
+    use dtx_ui::widget::nav_legend::PromptTrigger;
+    use game_shell::SystemVerb;
+
+    use super::*;
+
+    #[test]
+    fn split_settings_prompt_uses_semantic_navigation_triggers() {
+        let spec = practice_prompt_spec(
+            PracticeLayoutMode::Split,
+            PracticeTab::Setup,
+            PracticeSurfaceFocus::Settings,
+        );
+        for (trigger, text) in [
+            (PromptTrigger::Verb(SystemVerb::NextTab), "Toggle Preview"),
+            (PromptTrigger::Verb(SystemVerb::NavigateUp), "Move"),
+            (PromptTrigger::Verb(SystemVerb::NavigateDown), "Move"),
+            (PromptTrigger::Verb(SystemVerb::NavigateLeft), "Adjust"),
+            (PromptTrigger::Verb(SystemVerb::NavigateRight), "Adjust"),
+            (PromptTrigger::Verb(SystemVerb::Confirm), "Select"),
+            (PromptTrigger::Verb(SystemVerb::Back), "Back"),
+        ] {
+            assert!(spec
+                .actions
+                .iter()
+                .any(|action| { action.text == text && action.triggers.contains(&trigger) }));
+        }
+    }
 }

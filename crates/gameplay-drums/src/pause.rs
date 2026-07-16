@@ -1278,23 +1278,6 @@ mod tests {
             .count()
     }
 
-    fn descendant_text(world: &mut World, root: Entity) -> Vec<String> {
-        let mut query = world.query::<(Entity, &Text)>();
-        query
-            .iter(world)
-            .filter_map(|(entity, text)| {
-                let mut current = entity;
-                loop {
-                    if current == root {
-                        return Some(text.0.clone());
-                    }
-                    let parent = world.get::<ChildOf>(current)?;
-                    current = parent.parent();
-                }
-            })
-            .collect()
-    }
-
     fn spawn_test_pause_overlay(mut commands: Commands) {
         commands.spawn(PauseOverlay).with_children(|root| {
             root.spawn((
@@ -1333,7 +1316,7 @@ mod tests {
             1
         );
         let prompt = world
-            .query::<&dtx_ui::widget::nav_legend::PromptBar>()
+            .query_filtered::<&dtx_ui::widget::nav_legend::PromptBar, With<PausePromptBar>>()
             .single(&world)
             .expect("pause prompt bar");
         assert_eq!(prompt.spec, pause_prompt_spec(PauseView::QuickSettings));
@@ -1350,7 +1333,7 @@ mod tests {
             1
         );
         let prompt = world
-            .query::<&dtx_ui::widget::nav_legend::PromptBar>()
+            .query_filtered::<&dtx_ui::widget::nav_legend::PromptBar, With<PausePromptBar>>()
             .single(&world)
             .expect("pause prompt bar");
         assert_eq!(prompt.spec, pause_prompt_spec(PauseView::Menu));
@@ -1358,16 +1341,15 @@ mod tests {
         world
             .run_system_once(despawn_overlay)
             .expect("pause overlay despawns on resume");
-        let text = descendant_text(&mut world, mini_strip);
-        for expected in ["Esc", "Pause", "Tab", "Settings"] {
-            assert_eq!(
-                text.iter()
-                    .filter(|label| label.as_str() == expected)
-                    .count(),
-                1,
-                "running mini-strip legend must retain exactly one {expected:?}: {text:?}"
-            );
-        }
+        assert!(world.get_entity(mini_strip).is_ok());
+        let prompt = world
+            .query::<&dtx_ui::widget::nav_legend::PromptBar>()
+            .single(&world)
+            .expect("running mini-strip prompt bar");
+        assert_eq!(
+            prompt.spec,
+            crate::practice::hud::mini_strip::running_practice_prompt_spec(),
+        );
     }
 
     #[test]
