@@ -14,9 +14,11 @@ use bevy::time::common_conditions::on_real_timer;
 
 use crate::events::LaneId;
 use crate::midi::{MidiSource, VirtualSource};
-use crate::resolver::{ActiveInputIdentity, BindResolver};
+#[cfg(any(feature = "midi", test))]
+use crate::resolver::ActiveInputProfiles;
 #[cfg(feature = "midi")]
-use crate::resolver::{LiveBindings, ProfileReloadSet};
+use crate::resolver::ProfileReloadSet;
+use crate::resolver::{ActiveInputIdentity, BindResolver};
 use crate::SystemVerb;
 
 /// A velocity-accepted MIDI hit resolved to lanes, before any gameplay gating.
@@ -101,7 +103,7 @@ struct MidiConnection {
 /// Registers the pump. Deliberately a bare `fn` plugin: the consuming game
 /// crate adds it and orders [`InputPumpSet`] against its own input sets.
 /// The caller must also provide the [`BindResolver`],
-/// [`crate::resolver::LiveBindings`], and [`crate::resolver::ActiveInputIdentity`]
+/// [`crate::resolver::ActiveInputProfiles`], and [`crate::resolver::ActiveInputIdentity`]
 /// resources (gameplay-drums registers them via its `bindings` plugin) — the
 /// pump reads them but does not own their lifecycle. The caller's Startup
 /// profile reload must run in [`crate::resolver::ProfileReloadSet`], which this
@@ -123,7 +125,7 @@ pub fn plugin(app: &mut App) {
             .add_systems(
                 Update,
                 connect_midi.run_if(
-                    resource_changed::<LiveBindings>
+                    resource_changed::<ActiveInputProfiles>
                         .or_else(on_real_timer(std::time::Duration::from_secs(1))),
                 ),
             )
@@ -135,24 +137,30 @@ pub fn plugin(app: &mut App) {
 }
 
 /// Connect (or reconnect) the real MIDI source using the port filter from
-/// `LiveBindings`. Runs at startup, whenever the selected port changes,
+/// the committed [`ActiveInputProfiles`]. Runs at startup, whenever the
+/// committed selected port changes,
 /// and once per second so devices plugged in after boot are discovered.
 /// Reconnect overwrites, dropping the old
 /// connection. Non-send: runs on the main thread only.
 #[cfg(feature = "midi")]
 fn connect_midi(
     mut conn: NonSendMut<MidiConnection>,
-    live: Res<LiveBindings>,
+    profiles: Res<ActiveInputProfiles>,
     mut connected: ResMut<MidiConnected>,
     mut identity: ResMut<ActiveInputIdentity>,
 ) {
-    let filter = live.0.midi.port.clone();
+    let Some(filter) = committed_port_filter(&profiles).map(str::to_owned) else {
+        conn.source = None;
+        conn.port_filter = None;
+        update_connection_state(&mut identity, &mut connected, None);
+        return;
+    };
     let connected_name = identity.connected_midi_port.clone();
     let available_ports = crate::midi::available_ports();
     if connection_is_live(
         conn.source.is_some(),
         conn.port_filter.as_deref(),
-        filter.as_deref(),
+        Some(&filter),
         connected_name.as_deref(),
         &available_ports,
     ) {
@@ -161,9 +169,9 @@ fn connect_midi(
     }
 
     conn.source = None;
-    conn.port_filter = filter.clone();
+    conn.port_filter = Some(filter.clone());
     update_connection_state(&mut identity, &mut connected, None);
-    match crate::midi::RealMidiSource::connect(filter.as_deref()) {
+    match crate::midi::RealMidiSource::connect(Some(&filter)) {
         Ok((src, name)) => {
             info!("MIDI connected: {name}");
             conn.source = Some(src);
@@ -175,6 +183,15 @@ fn connect_midi(
             update_connection_state(&mut identity, &mut connected, None);
         }
     }
+}
+
+#[cfg(any(feature = "midi", test))]
+fn committed_port_filter(profiles: &ActiveInputProfiles) -> Option<&str> {
+    profiles
+        .midi
+        .port
+        .as_deref()
+        .filter(|port| !port.is_empty())
 }
 
 pub(crate) fn update_connection_state(
@@ -317,6 +334,36 @@ mod tests {
 
         assert_eq!(identity.connected_midi_port, None);
         assert!(!connected.0);
+    }
+
+    #[test]
+    fn committed_none_or_empty_port_never_requests_a_connection() {
+        let none = crate::resolver::ActiveInputProfiles::default();
+        let empty = crate::resolver::ActiveInputProfiles {
+            midi: crate::profiles::MidiProfile {
+                port: Some(String::new()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        assert_eq!(committed_port_filter(&none), None);
+        assert_eq!(committed_port_filter(&empty), None);
+    }
+
+    #[test]
+    fn committed_port_filter_does_not_read_live_binding_drafts() {
+        let profiles = crate::resolver::ActiveInputProfiles {
+            midi: crate::profiles::MidiProfile {
+                port: Some("Committed Kit".to_owned()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut draft = crate::resolver::LiveBindings::default();
+        draft.0.midi.port = Some("Draft Kit".to_owned());
+
+        assert_eq!(committed_port_filter(&profiles), Some("Committed Kit"));
     }
 
     #[test]

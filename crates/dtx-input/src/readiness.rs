@@ -124,6 +124,19 @@ pub enum ThroneBindError {
     NotRequired(SystemVerb),
 }
 
+fn lane_owners(profile: &MidiProfile, note: u8) -> Vec<BindingOwner> {
+    BINDABLE_CHANNELS
+        .into_iter()
+        .filter(|channel| {
+            profile
+                .map
+                .get(channel)
+                .is_some_and(|notes| notes.contains(&note))
+        })
+        .map(BindingOwner::Lane)
+        .collect()
+}
+
 /// Report every throne requirement in stable [`THRONE_VERBS`] order.
 pub fn throne_requirements(profile: &MidiProfile) -> Vec<ThroneRequirement> {
     THRONE_VERBS
@@ -138,13 +151,15 @@ pub fn throne_requirements(profile: &MidiProfile) -> Vec<ThroneRequirement> {
                 let mut owners = Vec::new();
                 let mut has_usable_source = false;
                 for note in &sources {
-                    if let Some(owner) = profile.note_owner(*note) {
-                        let owner = BindingOwner::Lane(owner);
-                        if !owners.contains(&owner) {
-                            owners.push(owner);
-                        }
-                    } else {
+                    let note_owners = lane_owners(profile, *note);
+                    if note_owners.is_empty() {
                         has_usable_source = true;
+                    } else {
+                        for owner in note_owners {
+                            if !owners.contains(&owner) {
+                                owners.push(owner);
+                            }
+                        }
                     }
                 }
                 if has_usable_source {
@@ -163,6 +178,9 @@ pub fn throne_requirements(profile: &MidiProfile) -> Vec<ThroneRequirement> {
 }
 
 /// Classify one struck note against the selected throne requirement.
+///
+/// This reports binding resolution, not whether a raw MIDI event would pass
+/// the live pump's NoteOn and velocity-threshold acceptance rules.
 pub fn test_throne_note(profile: &MidiProfile, expected: SystemVerb, note: u8) -> GuidedHitOutcome {
     let expected_owns_note = profile
         .system
@@ -173,10 +191,7 @@ pub fn test_throne_note(profile: &MidiProfile, expected: SystemVerb, note: u8) -
         return GuidedHitOutcome::Expected { verb: expected };
     }
 
-    let mut owners = Vec::new();
-    if let Some(owner) = profile.note_owner(note) {
-        owners.push(BindingOwner::Lane(owner));
-    }
+    let mut owners = lane_owners(profile, note);
     for verb in crate::SYSTEM_VERBS {
         if profile
             .system
@@ -236,7 +251,9 @@ pub fn assess_input_readiness(
         };
     };
 
-    if connected_port != Some(configured_port) {
+    if !connected_port
+        .is_some_and(|actual| crate::midi::configured_port_matches(configured_port, actual))
+    {
         return InputReadiness {
             keyboard_ready: true,
             midi_gameplay: MidiGameplay::DeviceUnavailable,
@@ -352,6 +369,40 @@ mod tests {
             assert!(readiness.keyboard_ready);
             assert_eq!(readiness.midi_gameplay, expected);
         }
+    }
+
+    #[test]
+    fn fuzzy_connected_names_are_runtime_ready() {
+        let keyboard = KeyboardProfile::default();
+        let midi = MidiProfile {
+            port: Some("TD-17".into()),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            assess_input_readiness(&keyboard, &midi, Some("Roland TD-17 MIDI")).midi_gameplay,
+            MidiGameplay::Ready,
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn changed_alsa_address_is_runtime_ready() {
+        let keyboard = KeyboardProfile::default();
+        let midi = MidiProfile {
+            port: Some("MEDELI DD510:MEDELI DD510 MIDI 1 24:0".into()),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            assess_input_readiness(
+                &keyboard,
+                &midi,
+                Some("MEDELI DD510:MEDELI DD510 MIDI 1 32:0"),
+            )
+            .midi_gameplay,
+            MidiGameplay::Ready,
+        );
     }
 
     #[test]
@@ -585,6 +636,42 @@ mod tests {
                 owners: vec![
                     BindingOwner::Lane(EChannel::Snare),
                     BindingOwner::System(SystemVerb::Back),
+                ],
+            },
+        );
+    }
+
+    #[test]
+    fn guided_reports_include_every_lane_owner_in_stable_order() {
+        let mut midi = MidiProfile::default();
+        midi.map.insert(EChannel::HiHatClose, vec![60, 60]);
+        midi.map.insert(EChannel::Snare, vec![60]);
+        midi.system.insert(SystemVerb::Confirm, vec![60]);
+        midi.system.insert(SystemVerb::Back, vec![60]);
+        midi.system.insert(SystemVerb::OpenSystemMenu, vec![60]);
+
+        let open_menu = throne_requirements(&midi)
+            .into_iter()
+            .find(|row| row.verb == SystemVerb::OpenSystemMenu)
+            .expect("required row");
+        assert_eq!(
+            open_menu.status,
+            RequirementStatus::Conflict {
+                owners: vec![
+                    BindingOwner::Lane(EChannel::HiHatClose),
+                    BindingOwner::Lane(EChannel::Snare),
+                ],
+            },
+        );
+        assert_eq!(
+            test_throne_note(&midi, SystemVerb::NavigateUp, 60),
+            GuidedHitOutcome::OtherOwners {
+                owners: vec![
+                    BindingOwner::Lane(EChannel::HiHatClose),
+                    BindingOwner::Lane(EChannel::Snare),
+                    BindingOwner::System(SystemVerb::Confirm),
+                    BindingOwner::System(SystemVerb::Back),
+                    BindingOwner::System(SystemVerb::OpenSystemMenu),
                 ],
             },
         );

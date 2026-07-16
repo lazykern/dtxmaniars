@@ -417,10 +417,11 @@ fn reload_profiles_from_paths(
         midi: active_midi_profile(&midi),
     };
     let configured_midi_port = profiles.midi.port.clone();
-    let connected_midi_port = identity
-        .connected_midi_port
-        .take()
-        .filter(|connected| Some(connected) == configured_midi_port.as_ref());
+    let connected_midi_port = identity.connected_midi_port.take().filter(|connected| {
+        configured_midi_port
+            .as_deref()
+            .is_some_and(|configured| crate::midi::configured_port_matches(configured, connected))
+    });
     *identity = ActiveInputIdentity {
         keyboard_profile: keyboard.active,
         midi_profile: midi.active,
@@ -536,6 +537,47 @@ mod tests {
         reload_identity_from(&root, &mut identity, &mut connected);
 
         assert_eq!(identity.connected_midi_port.as_deref(), Some("TD-17"));
+        assert!(connected.0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn active_identity_preserves_substring_matched_actual_port_on_reload() {
+        let root = identity_registry_dir("preserves-substring");
+        write_identity_registries(&root, Some("TD-17"));
+        let mut identity = ActiveInputIdentity {
+            connected_midi_port: Some("Roland TD-17 MIDI".to_owned()),
+            ..Default::default()
+        };
+        let mut connected = crate::pump::MidiConnected(false);
+
+        reload_identity_from(&root, &mut identity, &mut connected);
+
+        assert_eq!(
+            identity.connected_midi_port.as_deref(),
+            Some("Roland TD-17 MIDI"),
+        );
+        assert!(connected.0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn active_identity_preserves_changed_alsa_address_on_reload() {
+        let root = identity_registry_dir("preserves-alsa-address");
+        write_identity_registries(&root, Some("MEDELI DD510:MEDELI DD510 MIDI 1 24:0"));
+        let mut identity = ActiveInputIdentity {
+            connected_midi_port: Some("MEDELI DD510:MEDELI DD510 MIDI 1 32:0".to_owned()),
+            ..Default::default()
+        };
+        let mut connected = crate::pump::MidiConnected(false);
+
+        reload_identity_from(&root, &mut identity, &mut connected);
+
+        assert_eq!(
+            identity.connected_midi_port.as_deref(),
+            Some("MEDELI DD510:MEDELI DD510 MIDI 1 32:0"),
+        );
         assert!(connected.0);
         let _ = std::fs::remove_dir_all(root);
     }
