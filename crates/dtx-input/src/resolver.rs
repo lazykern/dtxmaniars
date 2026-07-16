@@ -45,6 +45,48 @@ pub struct BindResolver {
     pub velocity_threshold: u8,
 }
 
+/// Return the configured keyboard sources for `verb`, or its built-in menu
+/// fallback when the keyboard profile leaves that verb unbound.
+pub fn effective_keyboard_sources(profile: &KeyboardProfile, verb: SystemVerb) -> Vec<KeyCode> {
+    let configured = profile.system.get(&verb).cloned().unwrap_or_default();
+    if !configured.is_empty() {
+        return configured;
+    }
+    crate::bindings::default_menu_keyboard_sources(verb)
+        .iter()
+        .filter_map(|source| match source {
+            BindSource::Key(key) => Some(*key),
+            BindSource::Midi { .. } => None,
+        })
+        .collect()
+}
+
+/// Return the configured MIDI sources for `verb`; MIDI has no injected
+/// fallback sources.
+pub fn effective_midi_sources(profile: &MidiProfile, verb: SystemVerb) -> Vec<u8> {
+    profile.system.get(&verb).cloned().unwrap_or_default()
+}
+
+fn compose_effective_bindings(keyboard: &KeyboardProfile, midi: &MidiProfile) -> InputBindings {
+    let mut bindings = compose_bindings(keyboard, midi);
+    bindings.system = SYSTEM_VERBS
+        .into_iter()
+        .filter_map(|verb| {
+            let mut sources: Vec<BindSource> = effective_keyboard_sources(keyboard, verb)
+                .into_iter()
+                .map(BindSource::Key)
+                .collect();
+            sources.extend(
+                effective_midi_sources(midi, verb)
+                    .into_iter()
+                    .map(|note| BindSource::Midi { note }),
+            );
+            (!sources.is_empty()).then_some((verb, sources))
+        })
+        .collect();
+    bindings
+}
+
 impl Default for BindResolver {
     fn default() -> Self {
         Self::from_bindings(&InputBindings::default())
@@ -56,7 +98,7 @@ impl BindResolver {
     /// Lane ids come from the fixed logical order (`lane_map::lane_of`) and
     /// never depend on the display lane arrangement.
     pub fn from_profiles(keyboard: &KeyboardProfile, midi: &MidiProfile) -> Self {
-        Self::from_bindings(&compose_bindings(keyboard, midi))
+        Self::from_bindings(&compose_effective_bindings(keyboard, midi))
     }
 
     /// Build lookup tables from channel-keyed bindings.
@@ -86,16 +128,25 @@ impl BindResolver {
         let mut note_to_system: HashMap<u8, Vec<SystemVerb>> = HashMap::new();
         for verb in SYSTEM_VERBS {
             let bound = b.system.get(&verb).map(Vec::as_slice).unwrap_or(&[]);
-            // A menu verb left fully unbound (e.g. a migrated version-1
-            // profile) falls back to the built-in keyboard defaults —
-            // keyboard navigation must never brick. Live-system verbs have
-            // no defaults and are never injected.
-            let sources: &[BindSource] = if bound.is_empty() {
+            let configured_keyboard: Vec<&BindSource> = bound
+                .iter()
+                .filter(|source| matches!(source, BindSource::Key(_)))
+                .collect();
+            // A menu verb with no keyboard source (e.g. a migrated version-1
+            // profile or a MIDI-only custom bind) falls back to the built-in
+            // keyboard defaults so navigation never bricks. Live-system
+            // verbs have no defaults and are never injected.
+            let keyboard_sources: Vec<&BindSource> = if configured_keyboard.is_empty() {
                 crate::bindings::default_menu_keyboard_sources(verb)
+                    .iter()
+                    .collect()
             } else {
-                bound
+                configured_keyboard
             };
-            for src in sources {
+            let midi_sources = bound
+                .iter()
+                .filter(|source| matches!(source, BindSource::Midi { .. }));
+            for src in keyboard_sources.into_iter().chain(midi_sources) {
                 // Lanes win ties for live-system verbs only: one hit must not
                 // both judge and pause. Menu verbs may share a lane source —
                 // menus own input while judging is inactive.
@@ -329,6 +380,80 @@ mod tests {
     use dtx_core::EChannel;
 
     #[test]
+    fn midi_binding_does_not_suppress_keyboard_menu_fallback() {
+        let keyboard = KeyboardProfile {
+            map: HashMap::new(),
+            system: HashMap::new(),
+        };
+        let mut midi = MidiProfile::default();
+        midi.system.insert(SystemVerb::Confirm, vec![36]);
+
+        assert_eq!(
+            effective_keyboard_sources(&keyboard, SystemVerb::Confirm),
+            vec![KeyCode::Enter],
+        );
+        assert_eq!(effective_midi_sources(&midi, SystemVerb::Confirm), vec![36]);
+        let resolver = BindResolver::from_profiles(&keyboard, &midi);
+        assert_eq!(
+            resolver.system_for_key(KeyCode::Enter).collect::<Vec<_>>(),
+            vec![SystemVerb::Confirm],
+        );
+    }
+
+    #[test]
+    fn configured_keyboard_binding_replaces_fallback_and_live_verbs_stay_unbound() {
+        let mut keyboard = KeyboardProfile {
+            map: HashMap::new(),
+            system: HashMap::new(),
+        };
+        keyboard
+            .system
+            .insert(SystemVerb::Confirm, vec![KeyCode::KeyQ]);
+
+        assert_eq!(
+            effective_keyboard_sources(&keyboard, SystemVerb::Confirm),
+            vec![KeyCode::KeyQ],
+        );
+        assert!(effective_keyboard_sources(&keyboard, SystemVerb::Pause).is_empty());
+    }
+
+    #[test]
+    fn effective_queries_do_not_mutate_profiles() {
+        let keyboard = KeyboardProfile {
+            map: HashMap::new(),
+            system: HashMap::new(),
+        };
+        let before = keyboard.clone();
+        let _ = effective_keyboard_sources(&keyboard, SystemVerb::NavigateUp);
+        assert_eq!(keyboard, before);
+    }
+
+    #[test]
+    fn profile_resolution_materializes_shared_effective_sources() {
+        let keyboard = KeyboardProfile {
+            map: HashMap::new(),
+            system: HashMap::new(),
+        };
+        let midi = MidiProfile {
+            port: None,
+            velocity_threshold: 0,
+            map: HashMap::new(),
+            system: HashMap::from([(SystemVerb::Confirm, vec![36, 35])]),
+        };
+
+        let bindings = compose_effective_bindings(&keyboard, &midi);
+        assert_eq!(
+            bindings.system_sources(SystemVerb::Confirm),
+            [
+                BindSource::Key(KeyCode::Enter),
+                BindSource::Midi { note: 36 },
+                BindSource::Midi { note: 35 },
+            ]
+        );
+        assert!(bindings.system_sources(SystemVerb::Pause).is_empty());
+    }
+
+    #[test]
     fn default_resolver_matches_bocud_keys() {
         let r = BindResolver::default();
         assert_eq!(r.lane_for_key(KeyCode::KeyX), Some(0)); // HH
@@ -558,6 +683,23 @@ mod tests {
         assert!(r
             .system_for_key(KeyCode::Space)
             .any(|v| v == SystemVerb::Confirm));
+    }
+
+    #[test]
+    fn midi_only_menu_binding_keeps_keyboard_fallback() {
+        let mut b = InputBindings::default();
+        b.system
+            .insert(SystemVerb::Confirm, vec![BindSource::Midi { note: 36 }]);
+
+        let r = BindResolver::from_bindings(&b);
+        assert_eq!(
+            r.system_for_key(KeyCode::Enter).collect::<Vec<_>>(),
+            vec![SystemVerb::Confirm]
+        );
+        assert_eq!(
+            r.system_for_note(36).collect::<Vec<_>>(),
+            vec![SystemVerb::Confirm]
+        );
     }
 
     #[test]
