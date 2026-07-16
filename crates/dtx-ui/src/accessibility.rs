@@ -134,6 +134,7 @@ mod tests {
             reduce_motion: true,
             reduce_flashes: false,
             background_motion: false,
+            prompt_source: dtx_config::PromptSourceMode::Automatic,
         };
         let policy = AccessibilityPolicy::from(&cfg);
         assert_eq!(policy.text_multiplier(), 1.5);

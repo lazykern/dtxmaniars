@@ -81,6 +81,22 @@ impl TextScale {
     }
 }
 
+/// Which input source navigation prompts display.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PromptSourceMode {
+    /// Follow the last intentional input source.
+    #[default]
+    Automatic,
+    /// Always display keyboard prompts.
+    Keyboard,
+    /// Always display mouse prompts.
+    Mouse,
+    /// Always display MIDI kit prompts.
+    MidiKit,
+    /// Always display gamepad prompts.
+    Gamepad,
+}
+
 /// Independent accessibility controls. Defaults preserve pre-Cycle-6 behavior.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -89,6 +105,8 @@ pub struct AccessibilityConfig {
     pub reduce_motion: bool,
     pub reduce_flashes: bool,
     pub background_motion: bool,
+    #[serde(default)]
+    pub prompt_source: PromptSourceMode,
 }
 
 impl Default for AccessibilityConfig {
@@ -98,6 +116,7 @@ impl Default for AccessibilityConfig {
             reduce_motion: false,
             reduce_flashes: false,
             background_motion: true,
+            prompt_source: PromptSourceMode::Automatic,
         }
     }
 }
@@ -470,6 +489,31 @@ mod tests {
             let encoded = toml::to_string_pretty(&cfg).unwrap();
             let decoded: Config = toml::from_str(&encoded).unwrap();
             assert_eq!(decoded.accessibility.text_scale, text_scale);
+        }
+    }
+
+    #[test]
+    fn old_accessibility_table_defaults_prompt_source_to_automatic() {
+        let cfg: Config = toml::from_str("[accessibility]\nreduce_motion = true\n").unwrap();
+
+        assert_eq!(cfg.accessibility.prompt_source, PromptSourceMode::Automatic);
+    }
+
+    #[test]
+    fn prompt_source_modes_round_trip() {
+        for prompt_source in [
+            PromptSourceMode::Automatic,
+            PromptSourceMode::Keyboard,
+            PromptSourceMode::Mouse,
+            PromptSourceMode::MidiKit,
+            PromptSourceMode::Gamepad,
+        ] {
+            let mut cfg = Config::default();
+            cfg.accessibility.prompt_source = prompt_source;
+            let encoded = toml::to_string_pretty(&cfg).unwrap();
+            let decoded: Config = toml::from_str(&encoded).unwrap();
+
+            assert_eq!(decoded.accessibility.prompt_source, prompt_source);
         }
     }
 

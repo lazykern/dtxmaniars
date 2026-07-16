@@ -9,6 +9,7 @@
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
+use dtx_ui::widget::nav_legend::PromptBarUpdateSet;
 
 pub use dtx_input::MidiConnected;
 /// The canonical semantic action vocabulary (see ADR: unified SystemVerb).
@@ -130,6 +131,12 @@ pub fn plugin(app: &mut App) {
             router::route_verbs
                 .in_set(NavRouterSet)
                 .after(NavStackRefineSet),
+        )
+        .add_systems(
+            Update,
+            source::sync_prompt_sources
+                .after(NavRouterSet)
+                .before(PromptBarUpdateSet),
         );
 }
 
