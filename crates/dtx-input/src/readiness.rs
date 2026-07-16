@@ -1,10 +1,10 @@
-use bevy::prelude::Resource;
+use bevy::prelude::{DetectChanges, Res, ResMut, Resource};
 use dtx_core::EChannel;
 
 use crate::{
     effective_midi_sources,
     profiles::{KeyboardProfile, MidiProfile},
-    SystemVerb, BINDABLE_CHANNELS,
+    ActiveInputIdentity, ActiveInputProfiles, SystemVerb, BINDABLE_CHANNELS,
 };
 
 /// Independent keyboard, MIDI-gameplay, and throne-navigation readiness.
@@ -16,6 +16,12 @@ pub struct InputReadiness {
     pub midi_gameplay: MidiGameplay,
     /// Readiness of the configured MIDI profile for throne navigation.
     pub throne: ThroneStatus,
+}
+
+impl Default for InputReadiness {
+    fn default() -> Self {
+        assess_input_readiness(&KeyboardProfile::default(), &MidiProfile::default(), None)
+    }
 }
 
 /// MIDI gameplay capability in exact assessment precedence order.
@@ -267,6 +273,26 @@ pub fn assess_input_readiness(
         } else {
             ThroneStatus::Incomplete { missing }
         },
+    }
+}
+
+/// Refresh readiness when committed profiles or live connection identity changes.
+pub fn refresh_input_readiness(
+    profiles: Res<ActiveInputProfiles>,
+    identity: Res<ActiveInputIdentity>,
+    mut readiness: ResMut<InputReadiness>,
+) {
+    if !profiles.is_changed() && !identity.is_changed() {
+        return;
+    }
+
+    let next = assess_input_readiness(
+        &profiles.keyboard,
+        &profiles.midi,
+        identity.connected_midi_port.as_deref(),
+    );
+    if *readiness != next {
+        *readiness = next;
     }
 }
 
