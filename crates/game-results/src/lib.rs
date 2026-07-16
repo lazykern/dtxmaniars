@@ -99,11 +99,18 @@ pub fn plugin(app: &mut App) {
         .add_systems(OnExit(AppState::Result), ui::despawn_result)
         .add_systems(
             Update,
+            (ui::result_pointer_input, ui::scroll_result)
+                .chain()
+                .before(game_shell::NavRouterSet)
+                .run_if(in_state(AppState::Result))
+                .run_if(result_display_available),
+        )
+        .add_systems(
+            Update,
             (
                 input::result_nav,
                 ui::sync_verb_row,
                 ui::sync_details_panel,
-                ui::scroll_result,
                 ui::animate_staggered_reveal,
             )
                 .chain()
@@ -462,6 +469,62 @@ fn snapshot_result_analysis(
 mod tests {
     use super::*;
 
+    #[test]
+    fn result_pointer_source_and_activation_apply_in_the_same_update() {
+        use dtx_ui::widget::nav_legend::{PromptBar, PromptBarBundle, PromptDevice};
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(State::new(AppState::Result))
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<game_shell::PracticeIntent>()
+            .insert_resource(game_shell::ResultReturnState {
+                available: true,
+                skip_processing_once: false,
+            })
+            .init_resource::<ui::ResultDetailsOpen>()
+            .insert_resource(ui::RevealState {
+                elapsed_ms: ui::LAST_SLOT,
+                total_ms: ui::LAST_SLOT,
+                done: true,
+            })
+            .insert_resource(ResultDisplaySnapshot(Some(ResultDisplay::default())))
+            .insert_resource(dtx_ui::ThemeResource::default())
+            .insert_resource(ActiveChart::default())
+            .add_message::<dtx_input::SystemVerbHit>()
+            .add_message::<bevy::input::mouse::MouseWheel>()
+            .add_message::<game_shell::TransitionRequest>()
+            .add_plugins(game_shell::navigation::plugin);
+        plugin(&mut app);
+        let prompt = app
+            .world_mut()
+            .spawn(PromptBarBundle::new(ui::result_prompt_spec()))
+            .id();
+        app.world_mut().spawn((
+            ui::VerbLabel(input::ResultVerb::Retry),
+            Interaction::Pressed,
+        ));
+
+        app.update();
+
+        assert_eq!(
+            app.world().get::<PromptBar>(prompt).map(|bar| bar.device),
+            Some(PromptDevice::Mouse),
+        );
+        assert_eq!(
+            *app.world().resource::<input::ResultVerb>(),
+            input::ResultVerb::Retry
+        );
+        let requests = app
+            .world_mut()
+            .resource_mut::<Messages<game_shell::TransitionRequest>>()
+            .drain()
+            .map(|request| request.0)
+            .collect::<Vec<_>>();
+        assert_eq!(requests, vec![AppState::SongSelect]);
+    }
+
     fn result_world(source_path: Option<std::path::PathBuf>, rate: f64) -> World {
         let mut world = World::new();
         world.init_resource::<SaveStatus>();
@@ -781,6 +844,7 @@ mod tests {
             .init_resource::<game_shell::PracticeIntent>()
             .init_resource::<ResultReturnState>()
             .add_message::<game_shell::NavAction>()
+            .add_message::<game_shell::MouseIntent>()
             .add_message::<game_shell::TransitionRequest>()
             .add_message::<MouseWheel>()
             .insert_resource(dtx_ui::ThemeResource::default())
