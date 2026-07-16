@@ -4,15 +4,18 @@
 
 **Goal:** Replace MIDI-gated, hard-coded navigation legends with a reusable prompt bar that follows the effective intentional input source and renders the active profile's real bindings on Home, Song Select, Song Ready, Pause, Practice, Results, and their player-facing dialogs.
 
-**Architecture:** `dtx-ui::widget::nav_legend` becomes a semantic prompt model plus renderer. Screens provide actions through typed triggers (`SystemVerb`, modified semantic verbs, fixed screen-local `KeyCode` accelerators, and semantic mouse gestures), while `game-shell` converts `PromptSourcePreference × LastIntentionalInputSource` into the prompt device and updates every bar before rendering. The renderer reads `dtx_input::ActiveInputProfiles`, mirrors `BindResolver`'s fallback rule, formats keyboard keys and MIDI lane/note labels, and never consults `MidiConnected`; screen pointer systems emit `MouseIntent` only for click, wheel, or drag.
+**Architecture:** `dtx-input` first exposes effective keyboard/MIDI sources and makes keyboard menu fallback independent of MIDI. `dtx-ui::widget::nav_legend` becomes a semantic prompt model plus renderer. Screens provide actions through typed triggers (`SystemVerb`, modified semantic verbs, fixed screen-local `KeyCode` accelerators, and semantic mouse gestures), while `game-shell` converts `PromptSourcePreference × LastIntentionalInputSource` into the prompt device and updates every bar before rendering. The renderer reads `dtx_input::ActiveInputProfiles`, calls the same effective-source API as `BindResolver`, formats keyboard keys and MIDI lane/note labels, and never consults `MidiConnected`; screen pointer systems emit `MouseIntent` only for click, wheel, or drag.
 
 **Tech Stack:** Rust 2021/2024 by crate, Bevy 0.19 ECS/UI, `dtx-input` profile bindings, `dtx-ui` semantic typography/accessibility, Cargo package tests.
 
 ## Global Constraints
 
+- Before editing, read the root and every touched crate's `AGENTS.md`, then read the reference files they require; cite ported mechanics as directed there.
 - This PR is UX/UI work under ADR-0010; it changes no judgment, scoring, lane order, chart parsing, scroll, or default-binding mechanics.
 - `dtx-ui` is Game layer and may depend on Engine `dtx-input` and Pure `dtx-core`; it must not depend on `game-shell`, because `game-shell` already depends on `dtx-ui`.
 - Screens declare semantics and typed triggers, never literal device-label strings such as `"HH"`, `"Enter"`, or `"Esc"`.
+- Prompt rendering and runtime resolution call the same `dtx-input` effective-source helpers; neither reconstructs fallback independently.
+- A MIDI binding never suppresses a missing keyboard menu fallback. Effective-source queries never mutate persisted profiles.
 - Effective source is `PromptSourcePreference::Always(source)` when locked, otherwise `LastIntentionalInputSource`.
 - Pointer motion and hover never change the source; only click, non-zero wheel, and an actual drag emit `MouseIntent`.
 - Keyboard and mouse prompts render with `MidiConnected(false)` or with no `MidiConnected` resource.
@@ -29,7 +32,115 @@
 
 ---
 
-### Task 1: Build the binding-aware prompt model and renderer
+### Task 1: Make effective bindings a shared dtx-input contract
+
+**Files:**
+- Modify: `crates/dtx-input/src/resolver.rs`
+- Modify: `crates/dtx-input/src/lib.rs`
+
+**Interfaces:**
+- Consumes: `KeyboardProfile`, `MidiProfile`, `InputBindings`, `SystemVerb`, and `default_menu_keyboard_sources`.
+- Produces: `effective_keyboard_sources(&KeyboardProfile, SystemVerb) -> Vec<KeyCode>` and `effective_midi_sources(&MidiProfile, SystemVerb) -> Vec<u8>`; `BindResolver` applies the same per-device rule.
+
+- [ ] **Step 1: Write failing effective-source tests**
+
+Add these tests to `resolver.rs`:
+
+```rust
+#[test]
+fn midi_binding_does_not_suppress_keyboard_menu_fallback() {
+    let keyboard = KeyboardProfile { map: HashMap::new(), system: HashMap::new() };
+    let mut midi = MidiProfile::default();
+    midi.system.insert(SystemVerb::Confirm, vec![36]);
+
+    assert_eq!(
+        effective_keyboard_sources(&keyboard, SystemVerb::Confirm),
+        vec![KeyCode::Enter],
+    );
+    assert_eq!(effective_midi_sources(&midi, SystemVerb::Confirm), vec![36]);
+    let resolver = BindResolver::from_profiles(&keyboard, &midi);
+    assert_eq!(
+        resolver.system_for_key(KeyCode::Enter).collect::<Vec<_>>(),
+        vec![SystemVerb::Confirm],
+    );
+}
+
+#[test]
+fn configured_keyboard_binding_replaces_fallback_and_live_verbs_stay_unbound() {
+    let mut keyboard = KeyboardProfile { map: HashMap::new(), system: HashMap::new() };
+    keyboard.system.insert(SystemVerb::Confirm, vec![KeyCode::KeyQ]);
+
+    assert_eq!(
+        effective_keyboard_sources(&keyboard, SystemVerb::Confirm),
+        vec![KeyCode::KeyQ],
+    );
+    assert!(effective_keyboard_sources(&keyboard, SystemVerb::Pause).is_empty());
+}
+
+#[test]
+fn effective_queries_do_not_mutate_profiles() {
+    let keyboard = KeyboardProfile { map: HashMap::new(), system: HashMap::new() };
+    let before = keyboard.clone();
+    let _ = effective_keyboard_sources(&keyboard, SystemVerb::NavigateUp);
+    assert_eq!(keyboard, before);
+}
+```
+
+- [ ] **Step 2: Run the focused test and verify RED**
+
+```sh
+cargo test -p dtx-input --lib resolver::tests::midi_binding_does_not_suppress_keyboard_menu_fallback -- --nocapture
+```
+
+Expected: compile failure because the effective-source functions do not exist.
+
+- [ ] **Step 3: Implement the public effective-source functions**
+
+Add to `resolver.rs` and re-export from `lib.rs`:
+
+```rust
+pub fn effective_keyboard_sources(
+    profile: &KeyboardProfile,
+    verb: SystemVerb,
+) -> Vec<KeyCode> {
+    let configured = profile.system.get(&verb).cloned().unwrap_or_default();
+    if !configured.is_empty() {
+        return configured;
+    }
+    crate::bindings::default_menu_keyboard_sources(verb)
+        .iter()
+        .filter_map(|source| match source {
+            BindSource::Key(key) => Some(*key),
+            BindSource::Midi { .. } => None,
+        })
+        .collect()
+}
+
+pub fn effective_midi_sources(profile: &MidiProfile, verb: SystemVerb) -> Vec<u8> {
+    profile.system.get(&verb).cloned().unwrap_or_default()
+}
+```
+
+- [ ] **Step 4: Make resolver fallback per device**
+
+In `BindResolver::from_bindings`, replace the combined `bound.is_empty()` branch with two ordered lists: configured keyboard sources, falling back to `default_menu_keyboard_sources(verb)` only when that keyboard list is empty; and configured MIDI sources with no injected fallback. Feed both lists through the existing lane-sharing/collision checks. Keep configured order and never inject live-system defaults.
+
+Add a direct `InputBindings` regression where Confirm has only `BindSource::Midi { note: 36 }` and assert both Enter and note 36 resolve to Confirm.
+
+- [ ] **Step 5: Verify and commit**
+
+```sh
+rustfmt --edition 2021 crates/dtx-input/src/resolver.rs crates/dtx-input/src/lib.rs
+cargo test -p dtx-input --lib
+cargo check -p dtx-input
+cargo check -p dtx-input --features midi
+git add crates/dtx-input/src/resolver.rs crates/dtx-input/src/lib.rs
+git commit -m "fix(input): keep keyboard menu fallback device-local"
+```
+
+---
+
+### Task 2: Build the binding-aware prompt model and renderer
 
 **Files:**
 - Modify: `crates/dtx-ui/Cargo.toml`
@@ -37,7 +148,7 @@
 - Modify: `crates/dtx-ui/src/lib.rs`
 
 **Interfaces:**
-- Consumes: `dtx_input::{ActiveInputProfiles, SystemVerb, KeyCode}`, `dtx_input::bindings::default_menu_keyboard_sources`, and `dtx_core::EChannel::short_name()` through the public profile maps.
+- Consumes: `dtx_input::{ActiveInputProfiles, SystemVerb, KeyCode, effective_keyboard_sources, effective_midi_sources}` and `dtx_core::EChannel::short_name()` through the public profile maps.
 - Produces: `PromptDevice`, `PromptDevices`, `MouseGesture`, `PromptTrigger`, `PromptAction`, `PromptSpec`, `PromptBar`, `PromptBarBundle`, `PromptBarUpdateSet`, and `render_prompt_items`.
 - Transitional: preserves `NavLegend`, `LegendItem`, and `spawn_legacy_nav_legend` for layout-editor-only callers until PR8; a temporary `spawn_nav_legend` forwarding alias keeps downstream crates compiling while Tasks 3–7 migrate them.
 
@@ -227,9 +338,9 @@ pub fn render_prompt_items(
 For each enabled or disabled action applicable to `device`:
 
 1. Filter triggers to the current device.
-2. For a keyboard `Verb`, use `keyboard.system[verb]`. Only when both keyboard and MIDI lists for that verb are empty, mirror `BindResolver` and use `default_menu_keyboard_sources(verb)`; do not inject defaults for live verbs.
+2. For a keyboard `Verb`, call `effective_keyboard_sources(&profiles.keyboard, verb)`; do not inspect the MIDI profile or reconstruct fallback.
 3. Prefix `Shift+` for `ShiftVerb`/`ShiftKey` after resolving the real key.
-4. For MIDI, read `midi.system[verb]`; turn a lane-owned note into `EChannel::short_name()` and a spare note into `N{note}`.
+4. For MIDI, call `effective_midi_sources(&profiles.midi, verb)`; turn a lane-owned note into `EChannel::short_name()` and a spare note into `N{note}`.
 5. Format keys centrally: arrows as `↑/↓/←/→`, `Escape` as `Esc`, `Enter`, `Tab`, `PageUp`, `PageDown`, `Space`, `Backspace`, `KeyX` as `X`, `Digit1` as `1`, and fall back to `Debug` for named keys.
 6. Deduplicate while preserving trigger/profile order. Collapse all four arrow labels to `Arrows`; otherwise join bindings with `/`.
 7. If an applicable semantic verb has no binding, return `Unbound`. If no trigger applies to the device, omit the action.
@@ -262,7 +373,7 @@ pub fn spawn_legacy_nav_legend(
 );
 ```
 
-Add a temporary `spawn_nav_legend` forwarding alias with the old signature so each intermediate commit still compiles against unmigrated downstream crates. Do not add new calls to that alias. Add a module comment that `spawn_legacy_nav_legend` exists solely for the PR8 layout-editor router/chrome migration; Task 8 renames the remaining editor calls and deletes the temporary alias.
+Add a temporary `spawn_nav_legend` forwarding alias with the old signature so each intermediate commit still compiles against unmigrated downstream crates. Do not add new calls to that alias. Add a module comment that `spawn_legacy_nav_legend` exists solely for the PR8 layout-editor router/chrome migration; Task 9 renames the remaining editor calls and deletes the temporary alias.
 
 - [ ] **Step 8: Verify and commit**
 
@@ -284,15 +395,18 @@ git commit -m "feat(ui): add binding-aware dynamic prompt bar"
 
 ---
 
-### Task 2: Synchronize prompt bars from game-shell source policy
+### Task 3: Persist and synchronize prompt source policy
 
 **Files:**
 - Modify: `crates/game-shell/src/navigation/source.rs`
 - Modify: `crates/game-shell/src/navigation/mod.rs`
+- Modify: `crates/game-shell/Cargo.toml`
+- Modify: `crates/dtx-config/src/lib.rs`
+- Modify: `app/dtxmaniars-desktop/src/main.rs`
 
 **Interfaces:**
 - Consumes: `LastIntentionalInputSource`, `PromptSourcePreference`, `dtx_ui::widget::nav_legend::{PromptBar, PromptBarUpdateSet, PromptDevice}`.
-- Produces: `PromptSourcePreference::effective(last) -> InputSource` and `sync_prompt_sources` ordered before prompt rendering.
+- Produces: version-tolerant `dtx_config::PromptSourceMode`, `PromptSourcePreference::effective(last) -> InputSource`, config-to-runtime conversion, and `sync_prompt_sources` ordered before prompt rendering.
 
 - [ ] **Step 1: Write failing policy tests**
 
@@ -317,7 +431,7 @@ fn locked_prompt_source_wins_over_last_intentional_source() {
 }
 ```
 
-Add an App test that spawns a Keyboard `PromptBar`, inserts last source Mouse, updates, and sees `PromptDevice::Mouse`; then locks to MidiKit and sees `PromptDevice::MidiKit`.
+Add an App test that spawns a Keyboard `PromptBar`, inserts last source Mouse, updates, and sees `PromptDevice::Mouse`; then locks to MidiKit and sees `PromptDevice::MidiKit`. Add a `dtx-config` TOML test that an old `[accessibility]` table defaults to Automatic and every explicit mode round-trips.
 
 - [ ] **Step 2: Run and verify RED**
 
@@ -325,7 +439,7 @@ Add an App test that spawns a Keyboard `PromptBar`, inserts last source Mouse, u
 cargo test -p game-shell --lib navigation::source::tests -- --nocapture
 ```
 
-Expected: failure because `effective` and synchronization do not exist.
+Expected: failure because `PromptSourceMode`, conversion, `effective`, and synchronization do not exist.
 
 - [ ] **Step 3: Implement source conversion and synchronization**
 
@@ -350,21 +464,25 @@ impl From<InputSource> for dtx_ui::widget::nav_legend::PromptDevice {
 }
 ```
 
-Implement `sync_prompt_sources` with `Res<LastIntentionalInputSource>`, `Res<PromptSourcePreference>`, and `Query<&mut PromptBar>`. Mutate a bar only when the device differs. Register it in `Update` after `NavRouterSet` and before `PromptBarUpdateSet`.
+Add `dtx-config = { workspace = true }` to `game-shell/Cargo.toml`. Add `PromptSourceMode { Automatic, Keyboard, Mouse, MidiKit, Gamepad }` to `dtx-config`, add `#[serde(default)] pub prompt_source: PromptSourceMode` to `AccessibilityConfig`, and initialize it to Automatic. Implement `From<dtx_config::PromptSourceMode> for PromptSourcePreference` exhaustively.
+
+Implement `sync_prompt_sources` with `Res<LastIntentionalInputSource>`, `Res<PromptSourcePreference>`, and `Query<&mut PromptBar>`. Mutate a bar only when the device differs. Register it in `Update` after `NavRouterSet` and before `PromptBarUpdateSet`. In desktop startup, insert `PromptSourcePreference::from(config_report.config.accessibility.prompt_source)` before adding `GameShellPlugin`; `init_resource` must preserve that inserted value.
 
 - [ ] **Step 4: Verify and commit**
 
 ```sh
+rustfmt --edition 2021 crates/dtx-config/src/lib.rs app/dtxmaniars-desktop/src/main.rs
 rustfmt --edition 2024 crates/game-shell/src/navigation/source.rs crates/game-shell/src/navigation/mod.rs
+cargo test -p dtx-config --lib
 cargo test -p game-shell --lib
 cargo test -p game-shell --test all_stages_reachable
-git add crates/game-shell/src/navigation/source.rs crates/game-shell/src/navigation/mod.rs
-git commit -m "feat(shell): synchronize prompts with intentional input source"
+git add crates/dtx-config/src/lib.rs crates/game-shell/Cargo.toml crates/game-shell/src/navigation/source.rs crates/game-shell/src/navigation/mod.rs app/dtxmaniars-desktop/src/main.rs
+git commit -m "feat(shell): persist prompt source preference"
 ```
 
 ---
 
-### Task 3: Add Home and exit-dialog prompts; repair click source tracking
+### Task 4: Add Home and exit-dialog prompts; repair click source tracking
 
 **Files:**
 - Modify: `crates/game-menu/src/home.rs`
@@ -431,7 +549,7 @@ git commit -m "feat(menu): add source-aware Home prompts"
 
 ---
 
-### Task 4: Migrate Song Select and Song Ready prompts
+### Task 5: Migrate Song Select and Song Ready prompts
 
 **Files:**
 - Modify: `crates/game-menu/src/song_select.rs`
@@ -517,7 +635,7 @@ git commit -m "feat(menu): render Song Select and Ready prompts from bindings"
 
 ---
 
-### Task 5: Migrate normal/practice Pause prompts
+### Task 6: Migrate normal/practice Pause prompts
 
 **Files:**
 - Modify: `crates/gameplay-drums/src/pause.rs`
@@ -584,7 +702,7 @@ git commit -m "feat(drums): add binding-aware pause prompts"
 
 ---
 
-### Task 6: Migrate Practice Setup and running mini-strip prompts
+### Task 7: Migrate Practice Setup and running mini-strip prompts
 
 **Files:**
 - Modify: `crates/gameplay-drums/src/practice/hud/setup.rs`
@@ -641,7 +759,7 @@ git commit -m "feat(practice): render contextual dynamic prompts"
 
 ---
 
-### Task 7: Migrate Results prompts and pointer source tracking
+### Task 8: Migrate Results prompts and pointer source tracking
 
 **Files:**
 - Modify: `crates/game-results/src/ui.rs`
@@ -708,12 +826,12 @@ git commit -m "feat(results): use binding-aware dynamic prompts"
 
 ---
 
-### Task 8: Sweep legacy player legends and run PR3 gates
+### Task 9: Sweep legacy player legends and run PR3 gates
 
 **Files:**
 - Modify: `crates/dtx-ui/src/widget/nav_legend.rs` (delete the temporary forwarding alias)
 - Modify: `crates/gameplay-drums/src/editor/panel.rs` (rename the deferred editor calls to `spawn_legacy_nav_legend`)
-- Modify only if the sweep finds a PR3 target omission: other files already listed in Tasks 1–7.
+- Modify only if the sweep finds a PR3 target omission: other files already listed in Tasks 1–8.
 - Record manual results in the PR description/session handoff; do not add an unrelated notes file.
 
 **Interfaces:**
@@ -807,5 +925,5 @@ Run the `superpowers:requesting-code-review` whole-branch review against `main..
 - files changed by crate;
 - exact automated commands/results;
 - manual checks completed or explicitly still open;
-- compatibility: old profile files still load, keyboard/mouse need no MIDI, prompt preference remains non-persisted until PR6;
+- compatibility: old profile/config files still load, keyboard/mouse need no MIDI, prompt preference persists inside `AccessibilityConfig`;
 - deviations: `MouseIntent` writers were missing from the PR2 landed state and were repaired here; layout-editor legacy chrome remains until PR8.
