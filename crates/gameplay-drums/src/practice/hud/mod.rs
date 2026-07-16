@@ -50,19 +50,28 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                setup::update_tab_selection,
-                setup::setup_button_actions,
-                timeline_ui::timeline_mouse.run_if(crate::practice::practice_surface_open),
-                timeline_ui::preview_transport_buttons
-                    .run_if(crate::practice::practice_surface_open),
-                setup::ensure_setup_shell,
-                setup::animate_setup_transitions,
-                timeline_ui::update_timeline_markers.run_if(crate::practice::practice_surface_open),
-                timeline_ui::update_transport_label.run_if(crate::practice::practice_surface_open),
-                setup::refresh_setup_copy.run_if(crate::practice::practice_surface_open),
-                progress::refresh_progress_copy.run_if(crate::practice::practice_surface_open),
+                (
+                    setup::update_tab_selection,
+                    setup::setup_button_actions,
+                    timeline_ui::timeline_mouse.run_if(crate::practice::practice_surface_open),
+                    timeline_ui::preview_transport_buttons
+                        .run_if(crate::practice::practice_surface_open),
+                )
+                    .chain()
+                    .before(game_shell::NavRouterSet),
+                (
+                    setup::ensure_setup_shell,
+                    setup::animate_setup_transitions,
+                    timeline_ui::update_timeline_markers
+                        .run_if(crate::practice::practice_surface_open),
+                    timeline_ui::update_transport_label
+                        .run_if(crate::practice::practice_surface_open),
+                    setup::refresh_setup_copy.run_if(crate::practice::practice_surface_open),
+                    progress::refresh_progress_copy.run_if(crate::practice::practice_surface_open),
+                )
+                    .chain()
+                    .after(setup_controls::apply_ui_actions),
             )
-                .chain()
                 .in_set(PracticeShellUpdate)
                 .run_if(in_state(AppState::Performance))
                 .run_if(resource_exists::<crate::practice::PracticeFlow>),

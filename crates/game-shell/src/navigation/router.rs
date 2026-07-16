@@ -121,7 +121,7 @@ pub(super) fn route_verbs(
             Routed::Dropped => {}
         }
     }
-    if mouse.read().next().is_some() {
+    if mouse.read().count() > 0 {
         last_source.0 = InputSource::Mouse;
     }
 }
@@ -376,6 +376,59 @@ mod tests {
         assert_eq!(
             app.world().resource::<LastIntentionalInputSource>().0,
             InputSource::Keyboard
+        );
+    }
+
+    #[test]
+    fn route_verbs_drains_all_mouse_intents_before_a_later_keyboard_action() {
+        let mut app = router_app();
+        app.world_mut()
+            .resource_mut::<NavContextStack>()
+            .push(NavContext::Home);
+        app.world_mut().write_message(MouseIntent);
+        app.world_mut().write_message(MouseIntent);
+        app.update();
+        assert_eq!(
+            app.world().resource::<LastIntentionalInputSource>().0,
+            InputSource::Mouse,
+        );
+
+        app.world_mut().write_message(dtx_input::SystemVerbHit {
+            verb: SystemVerb::Confirm,
+            source: VerbSource::Keyboard,
+        });
+        app.update();
+
+        assert_eq!(
+            app.world().resource::<LastIntentionalInputSource>().0,
+            InputSource::Keyboard,
+            "no unread MouseIntent may spill into the next frame",
+        );
+    }
+
+    #[test]
+    fn route_verbs_drains_all_mouse_intents_before_a_later_midi_action() {
+        let mut app = router_app();
+        app.world_mut()
+            .resource_mut::<NavContextStack>()
+            .push(NavContext::Home);
+        app.world_mut().write_message(MouseIntent);
+        app.world_mut().write_message(MouseIntent);
+        app.update();
+        app.world_mut()
+            .resource_mut::<NavGuard>()
+            .force_ready(NavContext::Home, Instant::now());
+
+        app.world_mut().write_message(dtx_input::SystemVerbHit {
+            verb: SystemVerb::NavigateUp,
+            source: VerbSource::Midi,
+        });
+        app.update();
+
+        assert_eq!(
+            app.world().resource::<LastIntentionalInputSource>().0,
+            InputSource::MidiKit,
+            "no unread MouseIntent may spill into the next frame",
         );
     }
 

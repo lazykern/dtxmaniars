@@ -1,5 +1,4 @@
 use bevy::camera::{Camera, Camera2d, ComputedCameraValues, RenderTargetInfo, Viewport};
-use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 use bevy::window::{PrimaryWindow, WindowResolution};
 use dtx_ui::widget::nav_legend::{MouseGesture, PromptDevices, PromptSpec, PromptTrigger};
@@ -1815,7 +1814,7 @@ fn setup_progress_preview_and_running_show_context_legends() {
         PracticeTab::Setup,
         PracticeSurfaceFocus::Settings,
     );
-    assert_exact_prompt_size(&split_settings, 8, 10);
+    assert_exact_prompt_size(&split_settings, 7, 9);
     for (trigger, text) in [
         (PromptTrigger::Verb(SystemVerb::NextTab), "Toggle Preview"),
         (PromptTrigger::Verb(SystemVerb::NavigateUp), "Move"),
@@ -1825,7 +1824,6 @@ fn setup_progress_preview_and_running_show_context_legends() {
         (PromptTrigger::Verb(SystemVerb::Confirm), "Select"),
         (PromptTrigger::Verb(SystemVerb::Back), "Back"),
         (PromptTrigger::Mouse(MouseGesture::Click), "Select"),
-        (PromptTrigger::Mouse(MouseGesture::Wheel), "Scroll"),
         (PromptTrigger::Mouse(MouseGesture::Drag), "Set Loop"),
     ] {
         assert!(
@@ -1867,7 +1865,7 @@ fn setup_progress_preview_and_running_show_context_legends() {
         PracticeTab::Setup,
         PracticeSurfaceFocus::Settings,
     );
-    assert_exact_prompt_size(&compact_setup, 8, 11);
+    assert_exact_prompt_size(&compact_setup, 7, 10);
     for (trigger, text) in [
         (PromptTrigger::Verb(SystemVerb::NavigateUp), "Move"),
         (PromptTrigger::Verb(SystemVerb::NavigateDown), "Move"),
@@ -1878,7 +1876,6 @@ fn setup_progress_preview_and_running_show_context_legends() {
         (PromptTrigger::Verb(SystemVerb::NextTab), "Next Tab"),
         (PromptTrigger::Verb(SystemVerb::Back), "Back"),
         (PromptTrigger::Mouse(MouseGesture::Click), "Select"),
-        (PromptTrigger::Mouse(MouseGesture::Wheel), "Scroll"),
         (PromptTrigger::Mouse(MouseGesture::Drag), "Set Loop"),
     ] {
         assert!(
@@ -1892,7 +1889,7 @@ fn setup_progress_preview_and_running_show_context_legends() {
         PracticeTab::Progress,
         PracticeSurfaceFocus::Settings,
     );
-    assert_exact_prompt_size(&compact_progress, 6, 10);
+    assert_exact_prompt_size(&compact_progress, 5, 9);
     for (trigger, text) in [
         (PromptTrigger::Verb(SystemVerb::NavigateUp), "Previous Tab"),
         (
@@ -1906,11 +1903,19 @@ fn setup_progress_preview_and_running_show_context_legends() {
         (PromptTrigger::Key(KeyCode::Space), "Setup"),
         (PromptTrigger::Verb(SystemVerb::Back), "Back"),
         (PromptTrigger::Mouse(MouseGesture::Click), "Select"),
-        (PromptTrigger::Mouse(MouseGesture::Wheel), "Scroll"),
     ] {
         assert!(
             has_trigger(&compact_progress, trigger, text),
             "{trigger:?} {text}"
+        );
+    }
+
+    for spec in [&split_settings, &compact_setup, &compact_progress] {
+        assert!(
+            !spec.actions.iter().any(|action| action
+                .triggers
+                .contains(&PromptTrigger::Mouse(MouseGesture::Wheel))),
+            "Practice has no scroll effect and must not advertise Wheel: {spec:?}",
         );
     }
 
@@ -2064,7 +2069,7 @@ fn split_focus_change_updates_prompt_without_rebuilding_practice_shell() {
 }
 
 #[test]
-fn practice_pointer_effects_report_mouse_intent_without_hover_or_zero_wheel() {
+fn practice_click_effect_reports_mouse_intent_while_hover_does_not() {
     let mut pressed = setup_hud_app(1280.0, 720.0, dtx_config::TextScale::Standard);
     pressed.world_mut().spawn((
         Interaction::Pressed,
@@ -2086,28 +2091,39 @@ fn practice_pointer_effects_report_mouse_intent_without_hover_or_zero_wheel() {
     ));
     hovered.update();
     assert_eq!(mouse_intent_count(&hovered), 0);
+}
 
-    let mut wheel = setup_hud_app(1280.0, 720.0, dtx_config::TextScale::Standard);
-    wheel.world_mut().write_message(MouseWheel {
-        unit: MouseScrollUnit::Line,
-        x: 0.0,
-        y: 1.0,
-        window: Entity::PLACEHOLDER,
-        phase: bevy::input::touch::TouchPhase::Moved,
-    });
-    wheel.update();
-    assert_eq!(mouse_intent_count(&wheel), 1);
+#[test]
+fn accepted_practice_click_updates_effect_and_prompt_source_in_one_update() {
+    let mut app = setup_hud_app(1280.0, 720.0, dtx_config::TextScale::Standard);
+    let before = app.world().resource::<PracticeDraft>().user_tempo;
+    app.world_mut().spawn((
+        Interaction::Pressed,
+        SetupAdjustButton {
+            item: SetupItem::Tempo,
+            direction: 1,
+        },
+    ));
 
-    let mut zero_wheel = setup_hud_app(1280.0, 720.0, dtx_config::TextScale::Standard);
-    zero_wheel.world_mut().write_message(MouseWheel {
-        unit: MouseScrollUnit::Line,
-        x: 0.0,
-        y: 0.0,
-        window: Entity::PLACEHOLDER,
-        phase: bevy::input::touch::TouchPhase::Moved,
-    });
-    zero_wheel.update();
-    assert_eq!(mouse_intent_count(&zero_wheel), 0);
+    app.update();
+
+    assert!(
+        app.world().resource::<PracticeDraft>().user_tempo > before,
+        "the accepted adjust click applies its reducer effect in the same update",
+    );
+    let prompt_devices = app
+        .world_mut()
+        .query::<&dtx_ui::widget::nav_legend::PromptBar>()
+        .iter(app.world())
+        .map(|prompt| prompt.device)
+        .collect::<Vec<_>>();
+    assert!(
+        !prompt_devices.is_empty()
+            && prompt_devices
+                .iter()
+                .all(|device| *device == dtx_ui::widget::nav_legend::PromptDevice::Mouse),
+        "the accepted click reaches prompt-source sync in the same update",
+    );
 }
 
 #[test]
