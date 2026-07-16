@@ -860,7 +860,7 @@ fn update_editor_legend(
     let t = theme.0;
     let items = legend_items(&level);
     commands.entity(root).with_children(|p| {
-        dtx_ui::widget::nav_legend::spawn_nav_legend(p, &t, items);
+        dtx_ui::widget::nav_legend::spawn_legacy_nav_legend(p, &t, items);
     });
 }
 
