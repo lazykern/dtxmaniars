@@ -49,8 +49,8 @@ pub use readiness::{
     assess_input_readiness, InputReadiness, MidiGameplay, ThroneStatus, THRONE_VERBS,
 };
 pub use resolver::{
-    effective_keyboard_sources, effective_midi_sources, ActiveInputProfiles, BindResolver,
-    LiveBindings,
+    effective_keyboard_sources, effective_midi_sources, ActiveInputIdentity, ActiveInputProfiles,
+    BindResolver, LiveBindings, ProfileReloadSet,
 };
 
 /// Key/MIDI binding schema (moved here from dtx-config: it serializes bevy's
