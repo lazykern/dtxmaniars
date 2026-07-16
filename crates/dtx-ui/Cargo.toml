@@ -20,3 +20,5 @@ bevy_tweening = { workspace = true }
 # Game, dtx-audio is Engine — Game→Engine is allowed.
 dtx-audio = { workspace = true }
 dtx-config = { workspace = true }
+dtx-core = { workspace = true }
+dtx-input = { workspace = true }

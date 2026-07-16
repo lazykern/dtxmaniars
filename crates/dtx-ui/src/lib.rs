@@ -125,6 +125,9 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
+                widget::nav_legend::refresh_prompt_bars
+                    .in_set(widget::nav_legend::PromptBarUpdateSet)
+                    .before(SemanticTypographyUpdate),
                 typography::apply_semantic_typography.in_set(SemanticTypographyUpdate),
                 age_notifications,
                 present_notifications,
