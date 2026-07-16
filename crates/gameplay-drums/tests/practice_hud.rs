@@ -1,14 +1,17 @@
 use bevy::camera::{Camera, Camera2d, ComputedCameraValues, RenderTargetInfo, Viewport};
+use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 use bevy::window::{PrimaryWindow, WindowResolution};
+use dtx_ui::widget::nav_legend::{MouseGesture, PromptDevices, PromptSpec, PromptTrigger};
 use game_shell::{AppState, PauseState};
+use gameplay_drums::practice::hud::mini_strip::running_practice_prompt_spec;
 use gameplay_drums::practice::hud::progress::progress_rows;
 use gameplay_drums::practice::hud::setup::{
-    practice_layout_mode, practice_transport_row_mode, update_tab_selection, PracticeLayoutMode,
-    PracticePanelTransition, PracticePreviewGeometry, PracticePreviewRegion, PracticePrimaryAction,
-    PracticeSettingsPane, PracticeSetupLayout, PracticeSetupRoot, PracticeSurfaceFocus,
-    PracticeTab, PracticeTabButton, PracticeTabCrossfade, PracticeTransportRowMode,
-    SetupAdjustButton,
+    practice_layout_mode, practice_prompt_spec, practice_transport_row_mode, update_tab_selection,
+    PracticeLayoutMode, PracticePanelTransition, PracticePreviewGeometry, PracticePreviewRegion,
+    PracticePrimaryAction, PracticeSettingsPane, PracticeSetupLayout, PracticeSetupRoot,
+    PracticeSurfaceFocus, PracticeTab, PracticeTabButton, PracticeTabCrossfade,
+    PracticeTransportRowMode, SetupAdjustButton,
 };
 use gameplay_drums::practice::hud::setup_controls::{
     PracticeUiAction, PresetNameInput, SetupItem, SetupSelection,
@@ -234,6 +237,37 @@ fn texts(app: &mut App) -> Vec<String> {
         .iter(app.world())
         .map(|text| text.0.clone())
         .collect()
+}
+
+fn has_trigger(spec: &PromptSpec, trigger: PromptTrigger, text: &str) -> bool {
+    spec.actions
+        .iter()
+        .any(|action| action.text == text && action.triggers.contains(&trigger))
+}
+
+fn assert_exact_prompt_size(spec: &PromptSpec, actions: usize, triggers: usize) {
+    assert_eq!(spec.actions.len(), actions, "unexpected actions: {spec:?}");
+    assert_eq!(
+        spec.actions
+            .iter()
+            .map(|action| action.triggers.len())
+            .sum::<usize>(),
+        triggers,
+        "unexpected triggers: {spec:?}",
+    );
+    assert!(
+        spec.actions
+            .iter()
+            .all(|action| action.enabled && action.devices == PromptDevices::ALL),
+        "unexpected action policy: {spec:?}",
+    );
+}
+
+fn mouse_intent_count(app: &App) -> usize {
+    app.world()
+        .resource::<Messages<game_shell::MouseIntent>>()
+        .iter_current_update_messages()
+        .count()
 }
 
 #[test]
@@ -1774,33 +1808,348 @@ fn focused_selected_destructive_error_and_disabled_states_have_markers() {
 
 #[test]
 fn setup_progress_preview_and_running_show_context_legends() {
+    use game_shell::SystemVerb;
+
+    let split_settings = practice_prompt_spec(
+        PracticeLayoutMode::Split,
+        PracticeTab::Setup,
+        PracticeSurfaceFocus::Settings,
+    );
+    assert_exact_prompt_size(&split_settings, 8, 10);
+    for (trigger, text) in [
+        (PromptTrigger::Verb(SystemVerb::NextTab), "Toggle Preview"),
+        (PromptTrigger::Verb(SystemVerb::NavigateUp), "Move"),
+        (PromptTrigger::Verb(SystemVerb::NavigateDown), "Move"),
+        (PromptTrigger::Verb(SystemVerb::NavigateLeft), "Adjust"),
+        (PromptTrigger::Verb(SystemVerb::NavigateRight), "Adjust"),
+        (PromptTrigger::Verb(SystemVerb::Confirm), "Select"),
+        (PromptTrigger::Verb(SystemVerb::Back), "Back"),
+        (PromptTrigger::Mouse(MouseGesture::Click), "Select"),
+        (PromptTrigger::Mouse(MouseGesture::Wheel), "Scroll"),
+        (PromptTrigger::Mouse(MouseGesture::Drag), "Set Loop"),
+    ] {
+        assert!(
+            has_trigger(&split_settings, trigger, text),
+            "{trigger:?} {text}"
+        );
+    }
+
+    let split_preview = practice_prompt_spec(
+        PracticeLayoutMode::Split,
+        PracticeTab::Setup,
+        PracticeSurfaceFocus::Preview(PreviewTransportButton::Back),
+    );
+    assert_exact_prompt_size(&split_preview, 6, 8);
+    for (trigger, text) in [
+        (PromptTrigger::Verb(SystemVerb::NextTab), "Toggle Settings"),
+        (
+            PromptTrigger::Verb(SystemVerb::NavigateLeft),
+            "Choose Control",
+        ),
+        (
+            PromptTrigger::Verb(SystemVerb::NavigateRight),
+            "Choose Control",
+        ),
+        (PromptTrigger::Verb(SystemVerb::Confirm), "Activate"),
+        (PromptTrigger::Key(KeyCode::Space), "Activate"),
+        (PromptTrigger::Verb(SystemVerb::Back), "Back"),
+        (PromptTrigger::Mouse(MouseGesture::Click), "Activate"),
+        (PromptTrigger::Mouse(MouseGesture::Drag), "Set Loop"),
+    ] {
+        assert!(
+            has_trigger(&split_preview, trigger, text),
+            "{trigger:?} {text}"
+        );
+    }
+
+    let compact_setup = practice_prompt_spec(
+        PracticeLayoutMode::Tabbed,
+        PracticeTab::Setup,
+        PracticeSurfaceFocus::Settings,
+    );
+    assert_exact_prompt_size(&compact_setup, 8, 11);
+    for (trigger, text) in [
+        (PromptTrigger::Verb(SystemVerb::NavigateUp), "Move"),
+        (PromptTrigger::Verb(SystemVerb::NavigateDown), "Move"),
+        (PromptTrigger::Verb(SystemVerb::NavigateLeft), "Adjust"),
+        (PromptTrigger::Verb(SystemVerb::NavigateRight), "Adjust"),
+        (PromptTrigger::Verb(SystemVerb::Confirm), "Select"),
+        (PromptTrigger::Key(KeyCode::Space), "Select"),
+        (PromptTrigger::Verb(SystemVerb::NextTab), "Next Tab"),
+        (PromptTrigger::Verb(SystemVerb::Back), "Back"),
+        (PromptTrigger::Mouse(MouseGesture::Click), "Select"),
+        (PromptTrigger::Mouse(MouseGesture::Wheel), "Scroll"),
+        (PromptTrigger::Mouse(MouseGesture::Drag), "Set Loop"),
+    ] {
+        assert!(
+            has_trigger(&compact_setup, trigger, text),
+            "{trigger:?} {text}"
+        );
+    }
+
+    let compact_progress = practice_prompt_spec(
+        PracticeLayoutMode::Tabbed,
+        PracticeTab::Progress,
+        PracticeSurfaceFocus::Settings,
+    );
+    assert_exact_prompt_size(&compact_progress, 6, 10);
+    for (trigger, text) in [
+        (PromptTrigger::Verb(SystemVerb::NavigateUp), "Previous Tab"),
+        (
+            PromptTrigger::Verb(SystemVerb::NavigateLeft),
+            "Previous Tab",
+        ),
+        (PromptTrigger::Verb(SystemVerb::NavigateDown), "Next Tab"),
+        (PromptTrigger::Verb(SystemVerb::NavigateRight), "Next Tab"),
+        (PromptTrigger::Verb(SystemVerb::NextTab), "Next Tab"),
+        (PromptTrigger::Verb(SystemVerb::Confirm), "Setup"),
+        (PromptTrigger::Key(KeyCode::Space), "Setup"),
+        (PromptTrigger::Verb(SystemVerb::Back), "Back"),
+        (PromptTrigger::Mouse(MouseGesture::Click), "Select"),
+        (PromptTrigger::Mouse(MouseGesture::Wheel), "Scroll"),
+    ] {
+        assert!(
+            has_trigger(&compact_progress, trigger, text),
+            "{trigger:?} {text}"
+        );
+    }
+
+    let compact_preview = practice_prompt_spec(
+        PracticeLayoutMode::Tabbed,
+        PracticeTab::Preview,
+        PracticeSurfaceFocus::Settings,
+    );
+    assert_exact_prompt_size(&compact_preview, 8, 10);
+    for (trigger, text) in [
+        (PromptTrigger::Verb(SystemVerb::NavigateUp), "Previous Tab"),
+        (PromptTrigger::Verb(SystemVerb::NavigateDown), "Next Tab"),
+        (PromptTrigger::Verb(SystemVerb::NextTab), "Next Tab"),
+        (
+            PromptTrigger::Verb(SystemVerb::NavigateLeft),
+            "Previous Bar",
+        ),
+        (PromptTrigger::Verb(SystemVerb::NavigateRight), "Next Bar"),
+        (PromptTrigger::Verb(SystemVerb::Confirm), "Play/Pause"),
+        (PromptTrigger::Key(KeyCode::Space), "Play/Pause"),
+        (PromptTrigger::Verb(SystemVerb::Back), "Back"),
+        (PromptTrigger::Mouse(MouseGesture::Click), "Activate"),
+        (PromptTrigger::Mouse(MouseGesture::Drag), "Set Loop"),
+    ] {
+        assert!(
+            has_trigger(&compact_preview, trigger, text),
+            "{trigger:?} {text}"
+        );
+    }
+
+    let running = running_practice_prompt_spec();
+    assert_exact_prompt_size(&running, 8, 10);
+    for (trigger, text) in [
+        (PromptTrigger::Key(KeyCode::BracketLeft), "Set A"),
+        (PromptTrigger::Key(KeyCode::BracketRight), "Set B"),
+        (PromptTrigger::Key(KeyCode::Backspace), "Clear"),
+        (PromptTrigger::Key(KeyCode::Minus), "Tempo"),
+        (PromptTrigger::Key(KeyCode::Equal), "Tempo"),
+        (PromptTrigger::Key(KeyCode::KeyR), "Restart"),
+        (PromptTrigger::Key(KeyCode::KeyT), "Ramp"),
+        (PromptTrigger::Key(KeyCode::Escape), "Pause"),
+        (PromptTrigger::Verb(SystemVerb::OpenSystemMenu), "Pause"),
+        (PromptTrigger::Key(KeyCode::Tab), "Settings"),
+    ] {
+        assert!(has_trigger(&running, trigger, text), "{trigger:?} {text}");
+    }
+    assert!(
+        !running.actions.iter().any(|action| action
+            .triggers
+            .contains(&PromptTrigger::Key(KeyCode::Space))),
+        "running Space is not a Practice action: {running:?}",
+    );
+
     let mut app = setup_hud_app(900.0, 720.0, dtx_config::TextScale::Standard);
-    let setup = texts(&mut app).join(" ");
-    assert!(setup.contains("Adjust"), "{setup}");
-    assert!(setup.contains("Start Practice"), "{setup}");
-
-    click_tab(&mut app, "Progress");
-    let progress = texts(&mut app).join(" ");
-    assert!(progress.contains("Progress"), "{progress}");
-    assert!(progress.contains("Setup"), "{progress}");
-
-    click_tab(&mut app, "Preview");
-    let preview = texts(&mut app).join(" ");
-    assert!(preview.contains("Play Preview"), "{preview}");
-    assert!(preview.contains("Previous bar"), "{preview}");
+    let spawned_specs = app
+        .world_mut()
+        .query::<&dtx_ui::widget::nav_legend::PromptBar>()
+        .iter(app.world())
+        .map(|bar| bar.spec.clone())
+        .collect::<Vec<_>>();
+    assert!(spawned_specs.contains(&compact_setup));
 
     app.world_mut().resource_mut::<PracticeFlow>().phase =
         gameplay_drums::practice::PracticePhase::Running;
     app.update();
-    let running = texts(&mut app).join(" ");
-    assert!(
-        running.contains("Esc") && running.contains("Pause"),
-        "{running}"
+    let running_specs = app
+        .world_mut()
+        .query::<&dtx_ui::widget::nav_legend::PromptBar>()
+        .iter(app.world())
+        .map(|bar| bar.spec.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(running_specs, vec![running]);
+}
+
+#[test]
+fn split_focus_change_updates_prompt_without_rebuilding_practice_shell() {
+    let mut app = setup_hud_app(1280.0, 720.0, dtx_config::TextScale::Standard);
+    let settings_spec = practice_prompt_spec(
+        PracticeLayoutMode::Split,
+        PracticeTab::Setup,
+        PracticeSurfaceFocus::Settings,
     );
-    assert!(
-        running.contains("Tab") && running.contains("Settings"),
-        "{running}"
+    let preview_spec = practice_prompt_spec(
+        PracticeLayoutMode::Split,
+        PracticeTab::Setup,
+        PracticeSurfaceFocus::Preview(PreviewTransportButton::Back),
     );
+    let root = app
+        .world_mut()
+        .query_filtered::<Entity, With<PracticeSetupRoot>>()
+        .single(app.world())
+        .expect("practice root");
+    let prompt = app
+        .world_mut()
+        .query::<(Entity, &dtx_ui::widget::nav_legend::PromptBar)>()
+        .iter(app.world())
+        .find_map(|(entity, bar)| (bar.spec == settings_spec).then_some(entity))
+        .expect("practice prompt bar");
+    let timeline = app
+        .world_mut()
+        .query_filtered::<Entity, With<PracticeTimelineRoot>>()
+        .single(app.world())
+        .expect("practice timeline");
+    let back_button = app
+        .world_mut()
+        .query::<(Entity, &PreviewTransportButton)>()
+        .iter(app.world())
+        .find_map(|(entity, button)| (*button == PreviewTransportButton::Back).then_some(entity))
+        .expect("preview Back button");
+    let back_label = app
+        .world()
+        .get::<Children>(back_button)
+        .and_then(|children| children.first().copied())
+        .expect("preview Back label");
+
+    send_nav(&mut app, game_shell::SystemVerb::NextTab);
+
+    assert_eq!(
+        *app.world().resource::<PracticeSurfaceFocus>(),
+        PracticeSurfaceFocus::Preview(PreviewTransportButton::Back),
+    );
+    assert_eq!(
+        app.world_mut()
+            .query_filtered::<Entity, With<PracticeSetupRoot>>()
+            .single(app.world())
+            .expect("stable practice root"),
+        root,
+    );
+    assert_eq!(
+        app.world_mut()
+            .query_filtered::<Entity, With<PracticeTimelineRoot>>()
+            .single(app.world())
+            .expect("stable practice timeline"),
+        timeline,
+    );
+    assert_eq!(
+        app.world()
+            .entity(prompt)
+            .get::<dtx_ui::widget::nav_legend::PromptBar>()
+            .expect("stable practice prompt")
+            .spec,
+        preview_spec,
+    );
+    assert_eq!(
+        app.world()
+            .get::<Text>(back_label)
+            .expect("stable preview Back label")
+            .0,
+        format!("{} Back", dtx_ui::StateMarker::Focus.label()),
+    );
+}
+
+#[test]
+fn practice_pointer_effects_report_mouse_intent_without_hover_or_zero_wheel() {
+    let mut pressed = setup_hud_app(1280.0, 720.0, dtx_config::TextScale::Standard);
+    pressed.world_mut().spawn((
+        Interaction::Pressed,
+        SetupAdjustButton {
+            item: SetupItem::Tempo,
+            direction: 1,
+        },
+    ));
+    pressed.update();
+    assert_eq!(mouse_intent_count(&pressed), 1);
+
+    let mut hovered = setup_hud_app(1280.0, 720.0, dtx_config::TextScale::Standard);
+    hovered.world_mut().spawn((
+        Interaction::Hovered,
+        SetupAdjustButton {
+            item: SetupItem::Tempo,
+            direction: 1,
+        },
+    ));
+    hovered.update();
+    assert_eq!(mouse_intent_count(&hovered), 0);
+
+    let mut wheel = setup_hud_app(1280.0, 720.0, dtx_config::TextScale::Standard);
+    wheel.world_mut().write_message(MouseWheel {
+        unit: MouseScrollUnit::Line,
+        x: 0.0,
+        y: 1.0,
+        window: Entity::PLACEHOLDER,
+        phase: bevy::input::touch::TouchPhase::Moved,
+    });
+    wheel.update();
+    assert_eq!(mouse_intent_count(&wheel), 1);
+
+    let mut zero_wheel = setup_hud_app(1280.0, 720.0, dtx_config::TextScale::Standard);
+    zero_wheel.world_mut().write_message(MouseWheel {
+        unit: MouseScrollUnit::Line,
+        x: 0.0,
+        y: 0.0,
+        window: Entity::PLACEHOLDER,
+        phase: bevy::input::touch::TouchPhase::Moved,
+    });
+    zero_wheel.update();
+    assert_eq!(mouse_intent_count(&zero_wheel), 0);
+}
+
+#[test]
+fn timeline_reports_mouse_intent_only_after_drag_crosses_slop() {
+    let mut app = setup_hud_app(1280.0, 720.0, dtx_config::TextScale::Standard);
+    app.world_mut().resource_mut::<ChipTimeline>().end_ms = 16_000;
+    app.update();
+    let strip = computed_rect::<PracticeTimelineStrip>(&mut app);
+    let press = Vec2::new(strip.min.x + strip.width() * 0.25, strip.center().y);
+    let drag = Vec2::new(strip.min.x + strip.width() * 0.75, strip.center().y);
+    app.world_mut()
+        .query_filtered::<&mut Window, With<PrimaryWindow>>()
+        .single_mut(app.world_mut())
+        .expect("primary window")
+        .set_cursor_position(Some(press));
+    write_mouse_button(&mut app, bevy::input::ButtonState::Pressed);
+    app.update();
+    assert_eq!(mouse_intent_count(&app), 0, "press alone is not a drag");
+
+    app.world_mut()
+        .query_filtered::<&mut Window, With<PrimaryWindow>>()
+        .single_mut(app.world_mut())
+        .expect("primary window")
+        .set_cursor_position(Some(drag));
+    app.update();
+    assert_eq!(mouse_intent_count(&app), 1, "loop-region drag effect");
+    assert!(matches!(
+        *app.world().resource::<TimelineGesture>(),
+        TimelineGesture::DragLoop { .. }
+    ));
+
+    write_mouse_button(&mut app, bevy::input::ButtonState::Released);
+    app.update();
+    assert_eq!(
+        *app.world().resource::<TimelineGesture>(),
+        TimelineGesture::Idle,
+    );
+    assert!(app
+        .world()
+        .resource::<PracticeDraft>()
+        .loop_region
+        .is_some());
 }
 
 #[test]

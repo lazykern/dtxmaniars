@@ -152,7 +152,7 @@ pub enum PracticeLoopHandle {
 pub struct PracticeTimeText;
 
 #[derive(Component)]
-pub(super) struct PreviewTransportText;
+pub(super) struct PreviewTransportText(PreviewTransportButton);
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewTransportButton {
@@ -227,17 +227,7 @@ pub(super) fn spawn_timeline(
                             BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.08)),
                         ))
                         .with_children(|button_root| {
-                            let label = match button {
-                                PreviewTransportButton::Back => "Back",
-                                PreviewTransportButton::PrevBar => "Previous bar",
-                                PreviewTransportButton::PlayPause
-                                    if flow.preview == crate::practice::PreviewState::Playing =>
-                                {
-                                    "Pause Preview"
-                                }
-                                PreviewTransportButton::PlayPause => "Play Preview",
-                                PreviewTransportButton::NextBar => "Next bar",
-                            };
+                            let label = transport_button_label(button, flow.preview);
                             let label =
                                 if focus == super::setup::PracticeSurfaceFocus::Preview(button) {
                                     format!("{} {label}", dtx_ui::StateMarker::Focus.label())
@@ -250,12 +240,10 @@ pub(super) fn spawn_timeline(
                                 dtx_ui::TypographyRole::Label,
                                 theme.text_primary,
                             );
-                            if button == PreviewTransportButton::PlayPause {
-                                button_root
-                                    .commands()
-                                    .entity(text)
-                                    .insert(PreviewTransportText);
-                            }
+                            button_root
+                                .commands()
+                                .entity(text)
+                                .insert(PreviewTransportText(button));
                         });
                 }
                 transport_row.spawn((
@@ -393,7 +381,9 @@ pub(super) fn preview_transport_buttons(
     interactions: Query<(&Interaction, &PreviewTransportButton), Changed<Interaction>>,
     flow: Res<crate::practice::PracticeFlow>,
     mut actions: MessageWriter<super::setup_controls::PracticeUiAction>,
+    mut mouse_intents: MessageWriter<game_shell::MouseIntent>,
 ) {
+    let mut mouse_intent = false;
     for (interaction, button) in &interactions {
         if *interaction != Interaction::Pressed {
             continue;
@@ -418,6 +408,10 @@ pub(super) fn preview_transport_buttons(
             ),
         };
         actions.write(action);
+        mouse_intent = true;
+    }
+    if mouse_intent {
+        mouse_intents.write(game_shell::MouseIntent);
     }
 }
 
@@ -443,6 +437,7 @@ pub fn timeline_mouse(
     draft: Res<crate::practice::PracticeDraft>,
     timeline: Res<ChipTimeline>,
     mut actions: MessageWriter<super::setup_controls::PracticeUiAction>,
+    mut mouse_intents: MessageWriter<game_shell::MouseIntent>,
 ) {
     let Ok(window) = windows.single() else {
         *gesture = TimelineGesture::Idle;
@@ -474,11 +469,13 @@ pub fn timeline_mouse(
             actions.write(super::setup_controls::PracticeUiAction::Preview(
                 crate::practice::PreviewAction::Seek(snapped),
             ));
+            mouse_intents.write(game_shell::MouseIntent);
         }
         GestureEffect::LoopPreview { anchor_ms } => {
             actions.write(super::setup_controls::PracticeUiAction::SetLoopRegion(
                 drag_region(&timeline, anchor_ms, cursor_ms),
             ));
+            mouse_intents.write(game_shell::MouseIntent);
         }
     }
 }
@@ -568,19 +565,39 @@ pub(super) fn update_timeline_markers(
 
 pub(super) fn update_transport_label(
     flow: Res<crate::practice::PracticeFlow>,
-    mut labels: Query<&mut Text, With<PreviewTransportText>>,
+    focus: Res<super::setup::PracticeSurfaceFocus>,
+    mut labels: Query<(&PreviewTransportText, &mut Text)>,
 ) {
-    let label = if flow.preview == crate::practice::PreviewState::Playing {
-        "Pause Preview"
-    } else {
-        "Play Preview"
-    };
-    for mut text in &mut labels {
+    if !flow.is_changed() && !focus.is_changed() {
+        return;
+    }
+    for (button, mut text) in &mut labels {
+        let label = transport_button_label(button.0, flow.preview);
+        let want = if *focus == super::setup::PracticeSurfaceFocus::Preview(button.0) {
+            format!("{} {label}", dtx_ui::StateMarker::Focus.label())
+        } else {
+            label.to_owned()
+        };
         // Guard: an unconditional write marks Text `Changed` every frame, which
         // Bevy 0.19 re-shapes → re-registers the font (new atlas) → VRAM OOM.
-        if text.0 != label {
-            text.0 = label.to_owned();
+        if text.0 != want {
+            text.0 = want;
         }
+    }
+}
+
+fn transport_button_label(
+    button: PreviewTransportButton,
+    preview: crate::practice::PreviewState,
+) -> &'static str {
+    match button {
+        PreviewTransportButton::Back => "Back",
+        PreviewTransportButton::PrevBar => "Previous bar",
+        PreviewTransportButton::PlayPause if preview == crate::practice::PreviewState::Playing => {
+            "Pause Preview"
+        }
+        PreviewTransportButton::PlayPause => "Play Preview",
+        PreviewTransportButton::NextBar => "Next bar",
     }
 }
 

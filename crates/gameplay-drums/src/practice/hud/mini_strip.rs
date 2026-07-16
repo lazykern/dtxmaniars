@@ -5,6 +5,7 @@
 use bevy::prelude::*;
 use dtx_ui::theme::Theme;
 use dtx_ui::widget::density_strip::time_to_pct;
+use dtx_ui::widget::nav_legend::{PromptAction, PromptBarBundle, PromptSpec, PromptTrigger};
 use game_shell::AppState;
 
 use crate::practice::session::PracticeSession;
@@ -17,6 +18,31 @@ pub struct MiniStripRoot;
 pub struct MiniPlayhead;
 #[derive(Component)]
 pub struct MiniLoopFill;
+
+pub fn running_practice_prompt_spec() -> PromptSpec {
+    PromptSpec::new(vec![
+        PromptAction::new("Set A", [PromptTrigger::Key(KeyCode::BracketLeft)]),
+        PromptAction::new("Set B", [PromptTrigger::Key(KeyCode::BracketRight)]),
+        PromptAction::new("Clear", [PromptTrigger::Key(KeyCode::Backspace)]),
+        PromptAction::new(
+            "Tempo",
+            [
+                PromptTrigger::Key(KeyCode::Minus),
+                PromptTrigger::Key(KeyCode::Equal),
+            ],
+        ),
+        PromptAction::new("Restart", [PromptTrigger::Key(KeyCode::KeyR)]),
+        PromptAction::new("Ramp", [PromptTrigger::Key(KeyCode::KeyT)]),
+        PromptAction::new(
+            "Pause",
+            [
+                PromptTrigger::Key(KeyCode::Escape),
+                PromptTrigger::Verb(game_shell::SystemVerb::OpenSystemMenu),
+            ],
+        ),
+        PromptAction::new("Settings", [PromptTrigger::Key(KeyCode::Tab)]),
+    ])
+}
 
 pub fn spawn_mini_strip(mut commands: Commands) {
     let theme = Theme::default();
@@ -70,19 +96,7 @@ pub fn spawn_mini_strip(mut commands: Commands) {
                     ..default()
                 })
                 .with_children(|row| {
-                    dtx_ui::widget::nav_legend::spawn_nav_legend(
-                        row,
-                        &theme,
-                        &[
-                            ("[ ]", "loop A/B"),
-                            ("Bksp", "clear"),
-                            ("-/=", "tempo"),
-                            ("R", "restart"),
-                            ("T", "ramp"),
-                            ("Esc", "Pause"),
-                            ("Tab", "Settings"),
-                        ],
-                    );
+                    row.spawn(PromptBarBundle::new(running_practice_prompt_spec()));
                 });
         });
 }
@@ -140,4 +154,47 @@ pub(crate) fn plugin(app: &mut App) {
             .run_if(in_state(game_shell::PauseState::Running))
             .run_if(resource_exists::<PracticeSession>),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use dtx_ui::widget::nav_legend::{
+        render_prompt_items, PromptDevice, PromptTrigger, RenderedPrompt,
+    };
+
+    use super::*;
+
+    #[test]
+    fn running_prompt_uses_the_existing_quick_action_keys() {
+        let spec = running_practice_prompt_spec();
+        for trigger in [
+            PromptTrigger::Key(KeyCode::BracketLeft),
+            PromptTrigger::Key(KeyCode::BracketRight),
+            PromptTrigger::Key(KeyCode::Backspace),
+            PromptTrigger::Key(KeyCode::Minus),
+            PromptTrigger::Key(KeyCode::Equal),
+            PromptTrigger::Key(KeyCode::KeyR),
+            PromptTrigger::Key(KeyCode::KeyT),
+            PromptTrigger::Key(KeyCode::Escape),
+            PromptTrigger::Key(KeyCode::Tab),
+            PromptTrigger::Verb(game_shell::SystemVerb::OpenSystemMenu),
+        ] {
+            assert!(spec
+                .actions
+                .iter()
+                .any(|action| action.triggers.contains(&trigger)));
+        }
+    }
+
+    #[test]
+    fn running_midi_prompt_advertises_only_the_safe_pause_binding() {
+        assert_eq!(
+            render_prompt_items(
+                &running_practice_prompt_spec(),
+                PromptDevice::MidiKit,
+                &dtx_input::ActiveInputProfiles::default(),
+            ),
+            vec![RenderedPrompt::enabled("Unbound", "Pause")],
+        );
+    }
 }
