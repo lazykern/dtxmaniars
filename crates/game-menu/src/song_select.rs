@@ -45,6 +45,10 @@ use dtx_ui::widget::difficulty_grid::{
     DifficultySlotPanel, DifficultySlotScore, GRID_MAX_SLOTS, level_text, score_text,
     spawn_difficulty_grid,
 };
+use dtx_ui::widget::nav_legend::{
+    MouseGesture, PromptAction, PromptBar, PromptBarBundle, PromptBarUpdateSet, PromptDevices,
+    PromptSpec, PromptTrigger,
+};
 use dtx_ui::widget::play_history::{
     HISTORY_MAX_ROWS, HistoryEmptyText, HistoryRow, HistoryRowText, PlayHistoryData,
     format_unix_played_at, history_row_line, spawn_play_history,
@@ -53,8 +57,8 @@ use dtx_ui::widget::song_wheel::{SongWheel, VISIBLE_HALF, WheelRow, WheelSpring,
 use dtx_ui::widget::stage_background::spawn_stage_background;
 use dtx_ui::widget::stage_panel::{BadgeValueText, panel, set_panel_selected, spawn_badge_row};
 use game_shell::{
-    AppState, InputSource, NavAction, ResultReturnState, ScoreStoreResource, SystemVerb,
-    TransitionRequest, despawn_stage, request_transition,
+    AppState, InputSource, MouseIntent, NavAction, ResultReturnState, ScoreStoreResource,
+    SystemVerb, TransitionRequest, despawn_stage, request_transition,
 };
 
 use crate::chart_stats::ChartStatsMeasurement;
@@ -634,9 +638,12 @@ pub fn plugin(app: &mut App) {
                 )
                     .chain()
                     .after(game_shell::NavRouterSet),
-                update_song_select_legend,
                 (respawn_wheel_on_change, install_song_select_pointer_targets).chain(),
                 song_select_pointer_input,
+                sync_song_select_prompt
+                    .after(song_select_nav_consumer)
+                    .after(song_select_pointer_input)
+                    .before(PromptBarUpdateSet),
                 render_song_select_focus,
                 update_scan_problem_summary,
                 update_discovery_summary,
@@ -847,6 +854,7 @@ fn spawn_song_select(
     theme: Res<ThemeResource>,
     filters: Res<DiscoveryFilters>,
     chart_stats: Res<ChartStatsMeasurement>,
+    focus: Res<SongSelectFocus>,
 ) {
     let t = theme.0;
     commands
@@ -1159,44 +1167,16 @@ fn spawn_song_select(
                         spawn_wheel_rows(wheel, &selection_state, &db, &assets, &t, &filters);
                     });
 
-                    // ---- bottom hint bar
+                    let mut prompts = PromptBarBundle::new(song_select_prompt_spec(*focus));
+                    prompts.node.position_type = PositionType::Absolute;
+                    prompts.node.bottom = Val::Px(0.0);
+                    prompts.node.left = Val::Px(0.0);
                     root.spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            bottom: Val::Px(0.0),
-                            left: Val::Px(0.0),
-                            width: Val::Percent(100.0),
-                            height: Val::Px(34.0),
-                            justify_content: JustifyContent::Center,
-                            align_items: AlignItems::Center,
-                            column_gap: Val::Px(18.0),
-                            flex_direction: FlexDirection::Row,
-                            ..default()
-                        },
+                        SongSelectPromptBar,
+                        prompts,
                         UiTransform::default(),
                         EnterChoreo::slide(Vec2::new(0.0, 34.0), 0.0, 200.0),
-                    ))
-                    .with_children(|bar| {
-                        for (label, hot) in [
-                            ("←→ SELECT", false),
-                            ("↑↓ CHANGE", false),
-                            ("ENTER READY", true),
-                            ("SHIFT+ENTER PRACTICE", false),
-                            ("TAB SORT", false),
-                            ("F5 RESCAN", false),
-                            ("ESC BACK", false),
-                        ] {
-                            bar.spawn((
-                                Text::new(label),
-                                Theme::font(12.0),
-                                TextColor(if hot {
-                                    t.select_yellow
-                                } else {
-                                    t.text_secondary
-                                }),
-                            ));
-                        }
-                    });
+                    ));
                 });
         });
 }
@@ -1761,64 +1741,92 @@ fn reset_song_select_focus(mut focus: ResMut<SongSelectFocus>) {
     *focus = SongSelectFocus::Songs;
 }
 
-/// Wrapper holding the pad legend, so rebuilds despawn the whole bar and never
-/// orphan empty parents.
-#[derive(Component)]
-struct SongSelectLegendBar;
+fn song_select_prompt_spec(focus: SongSelectFocus) -> PromptSpec {
+    let keyboard = PromptDevices::KEYBOARD;
+    let midi = PromptDevices::MIDI_KIT;
+    let mouse = PromptDevices::MOUSE;
+    let mut actions = vec![
+        PromptAction::new(
+            "Select",
+            [
+                PromptTrigger::Verb(SystemVerb::NavigateLeft),
+                PromptTrigger::Verb(SystemVerb::NavigateRight),
+            ],
+        )
+        .with_devices(keyboard),
+        PromptAction::new(
+            "Change",
+            [
+                PromptTrigger::Verb(SystemVerb::NavigateUp),
+                PromptTrigger::Verb(SystemVerb::NavigateDown),
+            ],
+        )
+        .with_devices(keyboard),
+        PromptAction::new("Ready", [PromptTrigger::Verb(SystemVerb::Confirm)])
+            .with_devices(keyboard),
+        PromptAction::new("Practice", [PromptTrigger::ShiftVerb(SystemVerb::Confirm)])
+            .with_devices(keyboard),
+        PromptAction::new("Sort", [PromptTrigger::Verb(SystemVerb::NextTab)])
+            .with_devices(keyboard),
+        PromptAction::new("Rescan", [PromptTrigger::Key(KeyCode::F5)]).with_devices(keyboard),
+        PromptAction::new("Back", [PromptTrigger::Verb(SystemVerb::Back)]).with_devices(keyboard),
+    ];
+    actions.extend(match focus {
+        SongSelectFocus::Songs => vec![
+            PromptAction::new(
+                "Move",
+                [
+                    PromptTrigger::Verb(SystemVerb::NavigateUp),
+                    PromptTrigger::Verb(SystemVerb::NavigateDown),
+                ],
+            )
+            .with_devices(midi),
+            PromptAction::new("Difficulty", [PromptTrigger::Verb(SystemVerb::Confirm)])
+                .with_devices(midi),
+            PromptAction::new("Sort", [PromptTrigger::Verb(SystemVerb::NextTab)])
+                .with_devices(midi),
+            PromptAction::new("Title", [PromptTrigger::Verb(SystemVerb::Back)]).with_devices(midi),
+        ],
+        SongSelectFocus::Difficulty => vec![
+            PromptAction::new(
+                "Change",
+                [
+                    PromptTrigger::Verb(SystemVerb::NavigateUp),
+                    PromptTrigger::Verb(SystemVerb::NavigateDown),
+                ],
+            )
+            .with_devices(midi),
+            PromptAction::new("Ready", [PromptTrigger::Verb(SystemVerb::Confirm)])
+                .with_devices(midi),
+            PromptAction::new("Sort", [PromptTrigger::Verb(SystemVerb::NextTab)])
+                .with_devices(midi),
+            PromptAction::new("Songs", [PromptTrigger::Verb(SystemVerb::Back)]).with_devices(midi),
+        ],
+    });
+    actions.extend([
+        PromptAction::new("Focus", [PromptTrigger::Mouse(MouseGesture::Click)]).with_devices(mouse),
+        PromptAction::new("Change", [PromptTrigger::Mouse(MouseGesture::Wheel)])
+            .with_devices(mouse),
+    ]);
+    PromptSpec::new(actions)
+}
 
-/// Pad legend above the keyboard hint bar; hidden when no MIDI device is on.
-fn update_song_select_legend(
-    mut commands: Commands,
-    midi: Option<Res<game_shell::MidiConnected>>,
-    level: Res<SongSelectFocus>,
-    theme: Res<dtx_ui::ThemeResource>,
-    bars: Query<Entity, With<SongSelectLegendBar>>,
-    mut last_sig: Local<Option<(SongSelectFocus, bool)>>,
+#[derive(Component)]
+struct SongSelectPromptBar;
+
+fn sync_song_select_prompt(
+    focus: Res<SongSelectFocus>,
+    mut bars: Query<&mut PromptBar, With<SongSelectPromptBar>>,
 ) {
-    let connected = midi.is_some_and(|m| m.0);
-    let sig = (*level, connected);
-    let missing = connected && bars.is_empty();
-    if last_sig.as_ref() == Some(&sig) && !missing {
+    if !focus.is_changed() {
         return;
     }
-    *last_sig = Some(sig);
-    for e in &bars {
-        commands.entity(e).despawn();
+    let spec = song_select_prompt_spec(*focus);
+    for mut bar in &mut bars {
+        if bar.spec != spec {
+            bar.spec = spec.clone();
+        }
     }
-    if !connected {
-        return;
-    }
-    let items: &[(&str, &str)] = match *level {
-        SongSelectFocus::Songs => &[
-            ("HH", "up"),
-            ("CY", "down"),
-            ("BD", "difficulty"),
-            ("SD", "title"),
-        ],
-        SongSelectFocus::Difficulty => &[
-            ("HH", "prev diff"),
-            ("CY", "next diff"),
-            ("BD", "ready"),
-            ("FT", "practice"),
-            ("SD", "songs"),
-        ],
-    };
-    let t = theme.0;
-    commands
-        .spawn((
-            SongSelectEntity,
-            SongSelectLegendBar,
-            Node {
-                position_type: PositionType::Absolute,
-                bottom: Val::Px(34.0),
-                left: Val::Px(0.0),
-                width: Val::Percent(100.0),
-                ..default()
-            },
-        ))
-        .with_children(|p| {
-            dtx_ui::widget::nav_legend::spawn_nav_legend(p, &t, items);
-        });
 }
 
 fn install_song_select_pointer_targets(
@@ -1885,6 +1893,7 @@ fn open_song_ready(
 
 fn song_select_pointer_input(
     mut wheel_events: MessageReader<bevy::input::mouse::MouseWheel>,
+    mut mouse_intents: MessageWriter<MouseIntent>,
     rows: Query<(&Interaction, &WheelRow), Changed<Interaction>>,
     row_hover: Query<&Interaction, With<WheelRow>>,
     difficulties: Query<(&Interaction, &DifficultySlotPanel), Changed<Interaction>>,
@@ -1901,8 +1910,10 @@ fn song_select_pointer_input(
         wheel_events.clear();
         return;
     }
+    let mut mouse_intent = false;
     for (interaction, row) in &rows {
         if *interaction == Interaction::Pressed {
+            mouse_intent = true;
             if row.index == selection.folder {
                 open_song_ready(
                     crate::song_ready::ReadyMode::Normal,
@@ -1922,12 +1933,14 @@ fn song_select_pointer_input(
         }
     }
     for (interaction, slot) in &difficulties {
-        if *interaction == Interaction::Pressed
-            && let Some(ordinal) =
+        if *interaction == Interaction::Pressed {
+            if let Some(ordinal) =
                 difficulty_ordinal_for_slot(&selection, &selection_state, &db, slot.0)
-        {
-            selection.difficulty = ordinal;
-            *focus = SongSelectFocus::Difficulty;
+            {
+                mouse_intent = true;
+                selection.difficulty = ordinal;
+                *focus = SongSelectFocus::Difficulty;
+            }
         } else if *interaction == Interaction::Hovered {
             *focus = SongSelectFocus::Difficulty;
         }
@@ -1951,6 +1964,7 @@ fn song_select_pointer_input(
             continue;
         }
         if difficulty_hovered {
+            mouse_intent = true;
             if delta > 0 {
                 selection.difficulty = selection.difficulty.saturating_sub(1);
             } else if let Some(folder) = selection_state.visible.get(selection.folder)
@@ -1961,6 +1975,7 @@ fn song_select_pointer_input(
             }
             *focus = SongSelectFocus::Difficulty;
         } else if wheel_hovered {
+            mouse_intent = true;
             if delta < 0 {
                 selection.folder = selection.folder.saturating_sub(1);
             } else if !selection_state.visible.is_empty() {
@@ -1969,6 +1984,9 @@ fn song_select_pointer_input(
             selection.clamp_to_visible(&selection_state);
             *focus = SongSelectFocus::Songs;
         }
+    }
+    if mouse_intent {
+        mouse_intents.write(MouseIntent);
     }
 }
 
@@ -2583,7 +2601,202 @@ fn recompute_with_discovery(
 
 #[cfg(test)]
 mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+    use dtx_ui::widget::nav_legend::{PromptSpec, PromptTrigger};
+
     use super::*;
+
+    fn has_trigger(spec: &PromptSpec, trigger: PromptTrigger, text: &str) -> bool {
+        spec.actions
+            .iter()
+            .any(|action| action.text == text && action.triggers.contains(&trigger))
+    }
+
+    #[test]
+    fn song_select_prompt_keeps_semantic_navigation_and_typed_accelerators() {
+        let spec = song_select_prompt_spec(SongSelectFocus::Songs);
+        assert!(has_trigger(
+            &spec,
+            PromptTrigger::Verb(SystemVerb::NavigateUp),
+            "Change"
+        ));
+        assert!(has_trigger(
+            &spec,
+            PromptTrigger::Verb(SystemVerb::Confirm),
+            "Ready"
+        ));
+        assert!(has_trigger(
+            &spec,
+            PromptTrigger::ShiftVerb(SystemVerb::Confirm),
+            "Practice"
+        ));
+        assert!(has_trigger(
+            &spec,
+            PromptTrigger::Key(KeyCode::F5),
+            "Rescan"
+        ));
+        assert!(has_trigger(
+            &spec,
+            PromptTrigger::Verb(SystemVerb::NextTab),
+            "Sort"
+        ));
+    }
+
+    #[test]
+    fn song_select_pointer_reports_press_and_nonzero_wheel_only() {
+        let mut world = World::new();
+        world.init_resource::<Messages<bevy::input::mouse::MouseWheel>>();
+        world.init_resource::<Messages<game_shell::MouseIntent>>();
+        world.init_resource::<SongSelectFocus>();
+        world.init_resource::<Selection>();
+        world.init_resource::<SongSelectSelection>();
+        world.init_resource::<SongDb>();
+        world.init_resource::<crate::song_ready::SongReadyState>();
+        world.init_resource::<crate::song_ready::ReadyConfigDraft>();
+        world.init_resource::<crate::song_ready::ReadyActionCapture>();
+        let row = world
+            .spawn((Interaction::Hovered, WheelRow { index: 0 }))
+            .id();
+
+        world
+            .run_system_once(song_select_pointer_input)
+            .expect("song select pointer system runs for hover");
+        assert_eq!(
+            world
+                .resource_mut::<Messages<game_shell::MouseIntent>>()
+                .drain()
+                .count(),
+            0,
+        );
+
+        world
+            .resource_mut::<Messages<bevy::input::mouse::MouseWheel>>()
+            .write(bevy::input::mouse::MouseWheel {
+                unit: bevy::input::mouse::MouseScrollUnit::Line,
+                x: 0.0,
+                y: 0.0,
+                window: Entity::PLACEHOLDER,
+                phase: bevy::input::touch::TouchPhase::Moved,
+            });
+        world
+            .run_system_once(song_select_pointer_input)
+            .expect("song select pointer system runs for zero wheel");
+        assert_eq!(
+            world
+                .resource_mut::<Messages<game_shell::MouseIntent>>()
+                .drain()
+                .count(),
+            0,
+        );
+
+        world.entity_mut(row).insert(Interaction::Pressed);
+        world
+            .run_system_once(song_select_pointer_input)
+            .expect("song select pointer system runs for press");
+        assert_eq!(
+            world
+                .resource_mut::<Messages<game_shell::MouseIntent>>()
+                .drain()
+                .count(),
+            1,
+        );
+
+        world.entity_mut(row).insert(Interaction::Hovered);
+        world
+            .resource_mut::<Messages<bevy::input::mouse::MouseWheel>>()
+            .write(bevy::input::mouse::MouseWheel {
+                unit: bevy::input::mouse::MouseScrollUnit::Line,
+                x: 0.0,
+                y: 1.0,
+                window: Entity::PLACEHOLDER,
+                phase: bevy::input::touch::TouchPhase::Moved,
+            });
+        world
+            .run_system_once(song_select_pointer_input)
+            .expect("song select pointer system runs for nonzero wheel");
+        assert_eq!(
+            world
+                .resource_mut::<Messages<game_shell::MouseIntent>>()
+                .drain()
+                .count(),
+            1,
+        );
+    }
+
+    #[test]
+    fn song_select_wheel_over_empty_space_does_not_report_mouse_intent() {
+        let mut world = World::new();
+        world.init_resource::<Messages<bevy::input::mouse::MouseWheel>>();
+        world.init_resource::<Messages<game_shell::MouseIntent>>();
+        world.init_resource::<SongSelectFocus>();
+        world.init_resource::<Selection>();
+        world.init_resource::<SongSelectSelection>();
+        world.init_resource::<SongDb>();
+        world.init_resource::<crate::song_ready::SongReadyState>();
+        world.init_resource::<crate::song_ready::ReadyConfigDraft>();
+        world.init_resource::<crate::song_ready::ReadyActionCapture>();
+        world
+            .resource_mut::<Messages<bevy::input::mouse::MouseWheel>>()
+            .write(bevy::input::mouse::MouseWheel {
+                unit: bevy::input::mouse::MouseScrollUnit::Line,
+                x: 0.0,
+                y: 1.0,
+                window: Entity::PLACEHOLDER,
+                phase: bevy::input::touch::TouchPhase::Moved,
+            });
+
+        world
+            .run_system_once(song_select_pointer_input)
+            .expect("song select pointer system runs for empty-space wheel");
+
+        assert_eq!(
+            world
+                .resource_mut::<Messages<game_shell::MouseIntent>>()
+                .drain()
+                .count(),
+            0,
+        );
+    }
+
+    #[test]
+    fn song_select_empty_difficulty_press_does_not_report_mouse_intent() {
+        let mut world = World::new();
+        world.init_resource::<Messages<bevy::input::mouse::MouseWheel>>();
+        world.init_resource::<Messages<game_shell::MouseIntent>>();
+        world.insert_resource(SongSelectFocus::Songs);
+        world.insert_resource(Selection {
+            folder: 0,
+            difficulty: 3,
+        });
+        world.init_resource::<SongSelectSelection>();
+        world.init_resource::<SongDb>();
+        world.init_resource::<crate::song_ready::SongReadyState>();
+        world.init_resource::<crate::song_ready::ReadyConfigDraft>();
+        world.init_resource::<crate::song_ready::ReadyActionCapture>();
+        world.spawn((Interaction::Pressed, DifficultySlotPanel(4)));
+
+        world
+            .run_system_once(song_select_pointer_input)
+            .expect("song select pointer system runs for empty difficulty press");
+
+        assert_eq!(
+            world
+                .resource_mut::<Messages<game_shell::MouseIntent>>()
+                .drain()
+                .count(),
+            0,
+        );
+        assert_eq!(
+            world.resource::<Selection>().difficulty,
+            3,
+            "an unmapped slot must not change difficulty",
+        );
+        assert_eq!(
+            *world.resource::<SongSelectFocus>(),
+            SongSelectFocus::Songs,
+            "an unmapped slot must not claim difficulty focus",
+        );
+    }
 
     #[test]
     fn scan_problem_summary_is_hidden_for_a_clean_scan() {

@@ -3,9 +3,13 @@
 use bevy::image::{ImageFormatSetting, ImageLoaderSettings};
 use bevy::prelude::*;
 use dtx_ui::motion::EnterChoreo;
+use dtx_ui::widget::nav_legend::{
+    MouseGesture, PromptAction, PromptBar, PromptBarBundle, PromptBarUpdateSet, PromptDevices,
+    PromptSpec, PromptTrigger,
+};
 use dtx_ui::{Notification, NotificationQueue, Theme, ThemeResource};
 use game_shell::{
-    AppState, InputSource, NavAction, PracticeIntent, PracticeOrigin, SystemVerb,
+    AppState, InputSource, MouseIntent, NavAction, PracticeIntent, PracticeOrigin, SystemVerb,
     TransitionRequest, despawn_stage, request_transition,
 };
 
@@ -309,6 +313,9 @@ struct ReadyPrimaryAction;
 struct ReadyBackAction;
 
 #[derive(Component)]
+struct SongReadyPromptBar;
+
+#[derive(Component)]
 struct ReadyStepButton {
     card: ReadyCard,
     delta: i32,
@@ -318,6 +325,141 @@ struct ReadyStepButton {
 #[derive(Message, Debug, Clone, Copy)]
 enum ReadyLaunch {
     Current,
+}
+
+fn song_ready_prompt_spec(layer: SongReadyLayer, focus: ReadyCard) -> PromptSpec {
+    let keyboard = PromptDevices::KEYBOARD;
+    let midi = PromptDevices::MIDI_KIT;
+    let mouse = PromptDevices::MOUSE;
+    let keyboard_and_midi = keyboard.union(midi);
+    let actions = match layer {
+        SongReadyLayer::Closed => Vec::new(),
+        SongReadyLayer::Browse => {
+            let mut actions = vec![
+                PromptAction::new(
+                    "Select",
+                    [
+                        PromptTrigger::Verb(SystemVerb::NavigateLeft),
+                        PromptTrigger::Verb(SystemVerb::NavigateRight),
+                    ],
+                )
+                .with_devices(keyboard),
+                PromptAction::new(
+                    "Change",
+                    [
+                        PromptTrigger::Verb(SystemVerb::NavigateUp),
+                        PromptTrigger::Verb(SystemVerb::NavigateDown),
+                    ],
+                )
+                .with_devices(keyboard),
+                PromptAction::new("Back", [PromptTrigger::Verb(SystemVerb::Back)])
+                    .with_devices(keyboard),
+                PromptAction::new(
+                    "Move",
+                    [
+                        PromptTrigger::Verb(SystemVerb::NavigateUp),
+                        PromptTrigger::Verb(SystemVerb::NavigateDown),
+                    ],
+                )
+                .with_devices(midi),
+                PromptAction::new(
+                    if focus == ReadyCard::Song {
+                        "Details"
+                    } else {
+                        "Edit"
+                    },
+                    [PromptTrigger::Verb(SystemVerb::Confirm)],
+                )
+                .with_devices(midi),
+                PromptAction::new("Back", [PromptTrigger::Verb(SystemVerb::Back)])
+                    .with_devices(midi),
+                PromptAction::new("Select", [PromptTrigger::Mouse(MouseGesture::Click)])
+                    .with_devices(mouse),
+                PromptAction::new("Change", [PromptTrigger::Mouse(MouseGesture::Wheel)])
+                    .with_devices(mouse),
+            ];
+            if focus == ReadyCard::Song {
+                actions.push(
+                    PromptAction::new("Start", [PromptTrigger::Verb(SystemVerb::Confirm)])
+                        .with_devices(keyboard),
+                );
+            } else if focus == ReadyCard::Audio {
+                actions.push(
+                    PromptAction::new("Field", [PromptTrigger::Verb(SystemVerb::Confirm)])
+                        .with_devices(keyboard),
+                );
+            }
+            actions
+        }
+        SongReadyLayer::Edit => {
+            let mut actions = vec![
+                PromptAction::new(
+                    "Adjust",
+                    [
+                        PromptTrigger::Verb(SystemVerb::NavigateLeft),
+                        PromptTrigger::Verb(SystemVerb::NavigateRight),
+                    ],
+                )
+                .with_devices(keyboard),
+                PromptAction::new(
+                    "Adjust",
+                    [
+                        PromptTrigger::Verb(SystemVerb::NavigateUp),
+                        PromptTrigger::Verb(SystemVerb::NavigateDown),
+                    ],
+                )
+                .with_devices(midi),
+                PromptAction::new("Apply", [PromptTrigger::Verb(SystemVerb::Confirm)])
+                    .with_devices(keyboard_and_midi),
+                PromptAction::new("Back", [PromptTrigger::Verb(SystemVerb::Back)])
+                    .with_devices(keyboard_and_midi),
+                PromptAction::new("Adjust", [PromptTrigger::Mouse(MouseGesture::Click)])
+                    .with_devices(mouse),
+                PromptAction::new("Change", [PromptTrigger::Mouse(MouseGesture::Wheel)])
+                    .with_devices(mouse),
+            ];
+            if focus == ReadyCard::Audio {
+                actions.extend([
+                    PromptAction::new(
+                        "Field",
+                        [
+                            PromptTrigger::Verb(SystemVerb::NavigateUp),
+                            PromptTrigger::Verb(SystemVerb::NavigateDown),
+                        ],
+                    )
+                    .with_devices(keyboard),
+                    PromptAction::new(
+                        "Field",
+                        [
+                            PromptTrigger::Verb(SystemVerb::NavigateLeft),
+                            PromptTrigger::Verb(SystemVerb::NavigateRight),
+                        ],
+                    )
+                    .with_devices(midi),
+                ]);
+            }
+            actions
+        }
+        SongReadyLayer::PrimaryDetail => vec![
+            PromptAction::new(
+                "Change",
+                [
+                    PromptTrigger::Verb(SystemVerb::NavigateUp),
+                    PromptTrigger::Verb(SystemVerb::NavigateDown),
+                ],
+            )
+            .with_devices(keyboard_and_midi),
+            PromptAction::new("Start", [PromptTrigger::Verb(SystemVerb::Confirm)])
+                .with_devices(keyboard_and_midi),
+            PromptAction::new("Back", [PromptTrigger::Verb(SystemVerb::Back)])
+                .with_devices(keyboard_and_midi),
+            PromptAction::new("Select", [PromptTrigger::Mouse(MouseGesture::Click)])
+                .with_devices(mouse),
+            PromptAction::new("Change", [PromptTrigger::Mouse(MouseGesture::Wheel)])
+                .with_devices(mouse),
+        ],
+    };
+    PromptSpec::new(actions)
 }
 
 pub fn plugin(app: &mut App) {
@@ -335,6 +477,7 @@ pub fn plugin(app: &mut App) {
                 manage_song_ready_ui,
                 song_ready_nav_input.after(game_shell::NavRouterSet),
                 song_ready_pointer_input,
+                sync_song_ready_prompt.before(PromptBarUpdateSet),
                 execute_ready_launch,
                 render_song_ready,
                 layout_song_ready,
@@ -413,7 +556,6 @@ fn manage_song_ready_ui(
     db: Res<dtx_library::SongDb>,
     assets: Res<AssetServer>,
     theme: Res<ThemeResource>,
-    midi: Option<Res<game_shell::MidiConnected>>,
 ) {
     if state.layer == SongReadyLayer::Closed {
         for entity in &existing {
@@ -483,25 +625,29 @@ fn manage_song_ready_ui(
                 dtx_ui::SemanticText(dtx_ui::TypographyRole::Label),
                 TextColor(t.text_primary),
             ));
-            root.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    right: Val::Px(24.0),
-                    bottom: Val::Px(24.0),
-                    max_width: Val::Percent(72.0),
-                    overflow: Overflow::clip(),
-                    ..default()
-                },
-                Text::new(if midi.is_some_and(|midi| midi.0) {
-                    "HH/CY CARD OR VALUE  ·  BD ENTER/APPLY  ·  SD BACK  ·  FT AUDIO FIELD"
-                } else {
-                    "←→ SELECT  ·  ↑↓ CHANGE  ·  ENTER ACTION/AUDIO ROW  ·  ESC BACK"
-                }),
-                Theme::font(12.0),
-                dtx_ui::SemanticText(dtx_ui::TypographyRole::Hint),
-                TextColor(t.text_secondary),
-            ));
+            let mut prompts =
+                PromptBarBundle::new(song_ready_prompt_spec(state.layer, state.focus));
+            prompts.node.position_type = PositionType::Absolute;
+            prompts.node.right = Val::Px(24.0);
+            prompts.node.bottom = Val::Px(24.0);
+            prompts.node.width = Val::Percent(72.0);
+            root.spawn((SongReadyPromptBar, prompts));
         });
+}
+
+fn sync_song_ready_prompt(
+    state: Res<SongReadyState>,
+    mut bars: Query<&mut PromptBar, With<SongReadyPromptBar>>,
+) {
+    if !state.is_changed() {
+        return;
+    }
+    let spec = song_ready_prompt_spec(state.layer, state.focus);
+    for mut bar in &mut bars {
+        if bar.spec != spec {
+            bar.spec = spec.clone();
+        }
+    }
 }
 
 fn spawn_option_card(
@@ -1040,6 +1186,7 @@ fn song_ready_nav_input(
 
 fn song_ready_pointer_input(
     mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
+    mut mouse_intents: MessageWriter<MouseIntent>,
     cards: Query<(&Interaction, &ReadyCardNode), Changed<Interaction>>,
     card_hover: Query<(&Interaction, &ReadyCardNode)>,
     steps: Query<(&Interaction, &ReadyStepButton), Changed<Interaction>>,
@@ -1057,16 +1204,19 @@ fn song_ready_pointer_input(
     if state.layer == SongReadyLayer::Closed {
         return;
     }
+    let mut mouse_intent = false;
     for (interaction, card) in &cards {
         if *interaction != Interaction::Pressed || state.layer != SongReadyLayer::Browse {
             continue;
         }
+        mouse_intent = true;
         if state.focus != card.0 {
             state.focus = card.0;
         }
     }
     for (interaction, field) in &audio_fields {
         if *interaction == Interaction::Pressed && state.layer == SongReadyLayer::Browse {
+            mouse_intent = true;
             select_ready_audio_field(&mut state, field.0);
         }
     }
@@ -1076,6 +1226,9 @@ fn song_ready_pointer_input(
         }
         let effect =
             apply_ready_pointer_step(&mut state, &mut draft, step.card, step.field, step.delta);
+        if effect != ReadyPointerStepEffect::Ignored {
+            mouse_intent = true;
+        }
         if let ReadyPointerStepEffect::Persist(card) = effect {
             persist_ready_card_value(card, &mut draft, &mut notifications);
         }
@@ -1087,6 +1240,7 @@ fn song_ready_pointer_input(
                 SongReadyLayer::Browse | SongReadyLayer::PrimaryDetail
             )
         {
+            mouse_intent = true;
             selection.difficulty = row.0 as u8;
             state.focus = ReadyCard::Song;
         }
@@ -1103,29 +1257,38 @@ fn song_ready_pointer_input(
             } else {
                 0
             };
+            if delta != 0 {
+                mouse_intent = true;
+            }
             step_ready_difficulty(&mut selection, &selection_state, delta);
             state.focus = ReadyCard::Song;
         }
     }
-    if matches!(
+    let primary_pressed = primary
+        .iter()
+        .any(|interaction| *interaction == Interaction::Pressed);
+    let primary_accepted = matches!(
         state.layer,
         SongReadyLayer::Browse | SongReadyLayer::PrimaryDetail
-    ) && primary
-        .iter()
-        .any(|interaction| *interaction == Interaction::Pressed)
-    {
+    ) && primary_pressed;
+    if primary_accepted {
+        mouse_intent = true;
         launches.write(ReadyLaunch::Current);
     }
-    if back
+    let back_pressed = back
         .iter()
-        .any(|interaction| *interaction == Interaction::Pressed)
-    {
+        .any(|interaction| *interaction == Interaction::Pressed);
+    if back_pressed {
+        mouse_intent = true;
         match state.layer {
             SongReadyLayer::Edit => state.cancel_edit(&mut draft),
             SongReadyLayer::PrimaryDetail => state.layer = SongReadyLayer::Browse,
             SongReadyLayer::Browse => state.close(),
             SongReadyLayer::Closed => {}
         }
+    }
+    if mouse_intent {
+        mouse_intents.write(MouseIntent);
     }
 }
 
@@ -1510,7 +1673,359 @@ fn layout_song_ready(
 
 #[cfg(test)]
 mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+    use dtx_input::ActiveInputProfiles;
+    use dtx_ui::widget::nav_legend::{
+        MouseGesture, PromptDevice, PromptSpec, PromptTrigger, render_prompt_items,
+    };
+
     use super::*;
+
+    fn has_device_trigger(
+        spec: &PromptSpec,
+        device: PromptDevice,
+        trigger: PromptTrigger,
+        text: &str,
+    ) -> bool {
+        spec.actions.iter().any(|action| {
+            action.text == text
+                && action.devices.contains(device)
+                && action.triggers.contains(&trigger)
+        })
+    }
+
+    #[derive(Resource, Default)]
+    struct ObservedReadyPrompt(Option<PromptSpec>);
+
+    fn observe_ready_prompt(
+        bars: Query<&PromptBar, With<SongReadyPromptBar>>,
+        mut observed: ResMut<ObservedReadyPrompt>,
+    ) {
+        observed.0 = bars.single().ok().map(|bar| bar.spec.clone());
+    }
+
+    #[test]
+    fn song_ready_prompt_tracks_keyboard_and_kit_layers() {
+        let browse = song_ready_prompt_spec(SongReadyLayer::Browse, ReadyCard::LaneSpeed);
+        assert!(has_device_trigger(
+            &browse,
+            PromptDevice::Keyboard,
+            PromptTrigger::Verb(SystemVerb::NavigateLeft),
+            "Select",
+        ));
+        assert!(has_device_trigger(
+            &browse,
+            PromptDevice::Keyboard,
+            PromptTrigger::Verb(SystemVerb::NavigateUp),
+            "Change",
+        ));
+        assert!(has_device_trigger(
+            &browse,
+            PromptDevice::MidiKit,
+            PromptTrigger::Verb(SystemVerb::NavigateDown),
+            "Move",
+        ));
+        assert!(has_device_trigger(
+            &browse,
+            PromptDevice::MidiKit,
+            PromptTrigger::Verb(SystemVerb::Confirm),
+            "Edit",
+        ));
+
+        let edit = song_ready_prompt_spec(SongReadyLayer::Edit, ReadyCard::LaneSpeed);
+        assert!(has_device_trigger(
+            &edit,
+            PromptDevice::MidiKit,
+            PromptTrigger::Verb(SystemVerb::NavigateUp),
+            "Adjust",
+        ));
+        assert!(has_device_trigger(
+            &edit,
+            PromptDevice::MidiKit,
+            PromptTrigger::Verb(SystemVerb::Confirm),
+            "Apply",
+        ));
+        assert!(has_device_trigger(
+            &edit,
+            PromptDevice::MidiKit,
+            PromptTrigger::Verb(SystemVerb::Back),
+            "Back",
+        ));
+
+        let detail = song_ready_prompt_spec(SongReadyLayer::PrimaryDetail, ReadyCard::Song);
+        assert!(has_device_trigger(
+            &detail,
+            PromptDevice::MidiKit,
+            PromptTrigger::Verb(SystemVerb::Confirm),
+            "Start",
+        ));
+    }
+
+    #[test]
+    fn song_ready_edit_prompt_renders_profile_facing_adjust_and_field_bindings() {
+        let profiles = ActiveInputProfiles::default();
+        let keyboard = render_prompt_items(
+            &song_ready_prompt_spec(SongReadyLayer::Edit, ReadyCard::LaneSpeed),
+            PromptDevice::Keyboard,
+            &profiles,
+        );
+        assert!(
+            keyboard
+                .iter()
+                .any(|item| item.text == "Adjust" && item.binding != "Unbound")
+        );
+
+        let midi = render_prompt_items(
+            &song_ready_prompt_spec(SongReadyLayer::Edit, ReadyCard::Audio),
+            PromptDevice::MidiKit,
+            &profiles,
+        );
+        assert!(
+            midi.iter()
+                .any(|item| item.text == "Field" && item.binding != "Unbound")
+        );
+    }
+
+    #[test]
+    fn song_ready_mouse_prompt_matches_click_and_wheel_targets() {
+        let song = song_ready_prompt_spec(SongReadyLayer::Browse, ReadyCard::Song);
+        assert!(has_device_trigger(
+            &song,
+            PromptDevice::Mouse,
+            PromptTrigger::Mouse(MouseGesture::Click),
+            "Select",
+        ));
+        assert!(has_device_trigger(
+            &song,
+            PromptDevice::Mouse,
+            PromptTrigger::Mouse(MouseGesture::Wheel),
+            "Change",
+        ));
+
+        let option = song_ready_prompt_spec(SongReadyLayer::Browse, ReadyCard::LaneSpeed);
+        assert!(has_device_trigger(
+            &option,
+            PromptDevice::Mouse,
+            PromptTrigger::Mouse(MouseGesture::Wheel),
+            "Change",
+        ));
+        for layer in [
+            SongReadyLayer::Browse,
+            SongReadyLayer::Edit,
+            SongReadyLayer::PrimaryDetail,
+        ] {
+            assert!(has_device_trigger(
+                &song_ready_prompt_spec(layer, ReadyCard::LaneSpeed),
+                PromptDevice::Mouse,
+                PromptTrigger::Mouse(MouseGesture::Wheel),
+                "Change",
+            ));
+        }
+        let edit = song_ready_prompt_spec(SongReadyLayer::Edit, ReadyCard::LaneSpeed);
+        assert!(has_device_trigger(
+            &edit,
+            PromptDevice::Mouse,
+            PromptTrigger::Mouse(MouseGesture::Click),
+            "Adjust",
+        ));
+    }
+
+    #[test]
+    fn song_ready_ignored_edit_presses_do_not_report_mouse_intent() {
+        let mut world = World::new();
+        world.init_resource::<Messages<bevy::input::mouse::MouseWheel>>();
+        world.init_resource::<Messages<game_shell::MouseIntent>>();
+        world.init_resource::<Messages<ReadyLaunch>>();
+        world.insert_resource(SongReadyState {
+            layer: SongReadyLayer::Edit,
+            focus: ReadyCard::LaneSpeed,
+            ..default()
+        });
+        world.init_resource::<ReadyConfigDraft>();
+        world.init_resource::<crate::song_select::Selection>();
+        world.init_resource::<crate::song_select::SongSelectSelection>();
+        world.init_resource::<NotificationQueue>();
+        world.spawn((Interaction::Pressed, ReadyCardNode(ReadyCard::Song)));
+        world.spawn((Interaction::Pressed, ReadyAudioFieldButton(AudioField::Bgm)));
+        world.spawn((Interaction::Pressed, ReadyDifficultyRow(1)));
+        world.spawn((Interaction::Pressed, ReadyPrimaryAction));
+        world.spawn((
+            Interaction::Pressed,
+            ReadyStepButton {
+                card: ReadyCard::Audio,
+                delta: 1,
+                field: None,
+            },
+        ));
+
+        world
+            .run_system_once(song_ready_pointer_input)
+            .expect("song ready pointer system runs for ignored Edit presses");
+
+        assert_eq!(
+            world
+                .resource_mut::<Messages<game_shell::MouseIntent>>()
+                .drain()
+                .count(),
+            0,
+        );
+        assert_eq!(
+            world.resource::<SongReadyState>().layer,
+            SongReadyLayer::Edit
+        );
+        assert_eq!(
+            world.resource::<SongReadyState>().focus,
+            ReadyCard::LaneSpeed
+        );
+        assert_eq!(
+            world.resource::<crate::song_select::Selection>().difficulty,
+            0,
+        );
+    }
+
+    #[test]
+    fn song_ready_pointer_focus_reaches_prompt_before_prompt_refresh_set() {
+        let mut app = App::new();
+        app.add_plugins((
+            bevy::MinimalPlugins,
+            bevy::asset::AssetPlugin::default(),
+            bevy::state::app::StatesPlugin,
+        ));
+        app.init_state::<AppState>()
+            .add_message::<NavAction>()
+            .add_message::<TransitionRequest>()
+            .add_message::<bevy::input::mouse::MouseWheel>()
+            .add_message::<MouseIntent>()
+            .init_resource::<dtx_library::SongDb>()
+            .init_resource::<crate::song_select::Selection>()
+            .init_resource::<crate::song_select::SongSelectSelection>()
+            .init_resource::<crate::song_select::SelectedSong>()
+            .init_resource::<PracticeIntent>()
+            .init_resource::<NotificationQueue>()
+            .init_resource::<ThemeResource>()
+            .init_resource::<dtx_ui::AccessibilityPolicy>()
+            .init_resource::<game_shell::NavContextStack>()
+            .init_resource::<ObservedReadyPrompt>()
+            .add_systems(
+                Update,
+                observe_ready_prompt.in_set(dtx_ui::widget::nav_legend::PromptBarUpdateSet),
+            );
+        plugin(&mut app);
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::SongSelect);
+        app.update();
+        app.world_mut()
+            .resource_mut::<SongReadyState>()
+            .open(ReadyMode::Normal);
+        app.update();
+        app.update();
+
+        let lane_speed = {
+            let world = app.world_mut();
+            let mut cards = world.query::<(Entity, &ReadyCardNode)>();
+            cards
+                .iter(world)
+                .find_map(|(entity, card)| (card.0 == ReadyCard::LaneSpeed).then_some(entity))
+                .expect("Lane Speed card exists")
+        };
+        app.world_mut().resource_mut::<ObservedReadyPrompt>().0 = None;
+        app.world_mut()
+            .entity_mut(lane_speed)
+            .insert(Interaction::Pressed);
+
+        app.update();
+
+        let observed = app
+            .world()
+            .resource::<ObservedReadyPrompt>()
+            .0
+            .as_ref()
+            .expect("prompt refresh set observes the Ready prompt");
+        assert!(!observed.actions.iter().any(|action| action.text == "Start"));
+    }
+
+    #[test]
+    fn song_ready_pointer_reports_press_and_nonzero_wheel_only() {
+        let mut world = World::new();
+        world.init_resource::<Messages<bevy::input::mouse::MouseWheel>>();
+        world.init_resource::<Messages<game_shell::MouseIntent>>();
+        world.init_resource::<Messages<ReadyLaunch>>();
+        let mut state = SongReadyState::default();
+        state.open(ReadyMode::Normal);
+        world.insert_resource(state);
+        world.init_resource::<ReadyConfigDraft>();
+        world.init_resource::<crate::song_select::Selection>();
+        world.init_resource::<crate::song_select::SongSelectSelection>();
+        world.init_resource::<NotificationQueue>();
+        let card = world
+            .spawn((Interaction::Hovered, ReadyCardNode(ReadyCard::Song)))
+            .id();
+
+        world
+            .run_system_once(song_ready_pointer_input)
+            .expect("song ready pointer system runs for hover");
+        assert_eq!(
+            world
+                .resource_mut::<Messages<game_shell::MouseIntent>>()
+                .drain()
+                .count(),
+            0,
+        );
+
+        world
+            .resource_mut::<Messages<bevy::input::mouse::MouseWheel>>()
+            .write(bevy::input::mouse::MouseWheel {
+                unit: bevy::input::mouse::MouseScrollUnit::Line,
+                x: 0.0,
+                y: 0.0,
+                window: Entity::PLACEHOLDER,
+                phase: bevy::input::touch::TouchPhase::Moved,
+            });
+        world
+            .run_system_once(song_ready_pointer_input)
+            .expect("song ready pointer system runs for zero wheel");
+        assert_eq!(
+            world
+                .resource_mut::<Messages<game_shell::MouseIntent>>()
+                .drain()
+                .count(),
+            0,
+        );
+
+        world.entity_mut(card).insert(Interaction::Pressed);
+        world
+            .run_system_once(song_ready_pointer_input)
+            .expect("song ready pointer system runs for press");
+        assert_eq!(
+            world
+                .resource_mut::<Messages<game_shell::MouseIntent>>()
+                .drain()
+                .count(),
+            1,
+        );
+
+        world.entity_mut(card).insert(Interaction::Hovered);
+        world
+            .resource_mut::<Messages<bevy::input::mouse::MouseWheel>>()
+            .write(bevy::input::mouse::MouseWheel {
+                unit: bevy::input::mouse::MouseScrollUnit::Line,
+                x: 0.0,
+                y: -1.0,
+                window: Entity::PLACEHOLDER,
+                phase: bevy::input::touch::TouchPhase::Moved,
+            });
+        world
+            .run_system_once(song_ready_pointer_input)
+            .expect("song ready pointer system runs for nonzero wheel");
+        assert_eq!(
+            world
+                .resource_mut::<Messages<game_shell::MouseIntent>>()
+                .drain()
+                .count(),
+            1,
+        );
+    }
 
     fn ready_handoff_app(intent: PracticeIntent) -> App {
         let song = dtx_library::SongInfo {
@@ -1885,6 +2400,7 @@ mod tests {
             .add_message::<NavAction>()
             .add_message::<TransitionRequest>()
             .add_message::<bevy::input::mouse::MouseWheel>()
+            .add_message::<MouseIntent>()
             .init_resource::<dtx_library::SongDb>()
             .init_resource::<crate::song_select::Selection>()
             .init_resource::<crate::song_select::SongSelectSelection>()
