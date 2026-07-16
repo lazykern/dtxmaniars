@@ -43,7 +43,10 @@ pub use pump::{
     InputPumpSet, LastMidiHit, MidiConnected, RawInputOwned, ResolvedInputHit, SystemVerbHit,
     VerbSource,
 };
-pub use resolver::{ActiveInputProfiles, BindResolver, LiveBindings};
+pub use resolver::{
+    effective_keyboard_sources, effective_midi_sources, ActiveInputProfiles, BindResolver,
+    LiveBindings,
+};
 
 /// Key/MIDI binding schema (moved here from dtx-config: it serializes bevy's
 /// `KeyCode`, so it belongs in the Engine layer, not Pure config).
