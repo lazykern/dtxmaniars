@@ -752,6 +752,39 @@ mod tests {
     }
 
     #[test]
+    fn inserting_profiles_replaces_the_default_prompt_binding_next_update() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .add_plugins(crate::plugin);
+        app.world_mut()
+            .spawn(PromptBarBundle::new(PromptSpec::new(vec![
+                PromptAction::new("Confirm", [PromptTrigger::Verb(SystemVerb::Confirm)]),
+            ])));
+
+        app.update();
+        let prompt_text = |app: &mut App| {
+            app.world_mut()
+                .query_filtered::<&Text, With<crate::SemanticText>>()
+                .iter(app.world())
+                .map(|text| text.0.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(prompt_text(&mut app), vec!["Enter", "Confirm"]);
+
+        let mut profiles = ActiveInputProfiles::default();
+        profiles
+            .keyboard
+            .system
+            .insert(SystemVerb::Confirm, vec![KeyCode::KeyQ]);
+        app.insert_resource(profiles);
+        app.update();
+
+        assert_eq!(prompt_text(&mut app), vec!["Q", "Confirm"]);
+    }
+
+    #[test]
     fn bar_hides_when_no_action_applies_to_the_device() {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)

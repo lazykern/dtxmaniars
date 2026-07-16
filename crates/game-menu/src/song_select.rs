@@ -629,17 +629,22 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                maybe_recompute_visible,
-                song_select_hotkeys,
+                (
+                    maybe_recompute_visible,
+                    respawn_wheel_on_change,
+                    install_song_select_pointer_targets,
+                    song_select_pointer_input,
+                )
+                    .chain()
+                    .before(game_shell::NavRouterSet),
                 (
                     search_esc_intercept,
                     song_select_nav_consumer,
+                    song_select_hotkeys,
                     persist_hovered_selection,
                 )
                     .chain()
                     .after(game_shell::NavRouterSet),
-                (respawn_wheel_on_change, install_song_select_pointer_targets).chain(),
-                song_select_pointer_input,
                 sync_song_select_prompt
                     .after(song_select_nav_consumer)
                     .after(song_select_pointer_input)
@@ -3676,6 +3681,73 @@ mod tests {
         plugin(&mut app);
 
         app.update();
+    }
+
+    #[test]
+    fn accepted_song_select_click_updates_effect_and_prompt_source_in_one_update() {
+        let song = song("/songs/A/chart.dtx");
+        let mut app = App::new();
+        app.add_plugins((
+            bevy::MinimalPlugins,
+            bevy::asset::AssetPlugin::default(),
+            bevy::state::app::StatesPlugin,
+        ))
+        .add_plugins(dtx_audio::plugin)
+        .add_plugins(dtx_ui::plugin)
+        .add_plugins(game_shell::navigation::plugin)
+        .init_state::<AppState>()
+        .add_message::<dtx_input::SystemVerbHit>()
+        .add_message::<TransitionRequest>()
+        .add_message::<bevy::input::keyboard::KeyboardInput>()
+        .add_message::<bevy::input::mouse::MouseWheel>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .insert_resource(SongDb {
+            songs: vec![song],
+            ..Default::default()
+        })
+        .init_resource::<LibraryPreferences>()
+        .init_resource::<ScoreStoreResource>()
+        .init_resource::<game_shell::ResultReturnState>()
+        .init_resource::<game_shell::PendingCustomizeTab>()
+        .init_resource::<game_shell::EditorSession>()
+        .init_resource::<crate::chart_stats::ChartStatsMeasurement>()
+        .init_resource::<crate::song_ready::SongReadyState>()
+        .init_resource::<crate::song_ready::ReadyConfigDraft>()
+        .init_resource::<crate::song_ready::ReadyActionCapture>();
+        plugin(&mut app);
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::SongSelect);
+        app.update();
+
+        let row = app
+            .world_mut()
+            .query_filtered::<Entity, With<WheelRow>>()
+            .iter(app.world())
+            .next()
+            .expect("Song Select wheel row");
+        app.world_mut().entity_mut(row).insert(Interaction::Pressed);
+
+        app.update();
+
+        assert_eq!(
+            app.world()
+                .resource::<crate::song_ready::SongReadyState>()
+                .layer,
+            crate::song_ready::SongReadyLayer::Browse,
+            "the accepted row click opens Song Ready in the same update",
+        );
+        let prompt = app
+            .world_mut()
+            .query_filtered::<&PromptBar, With<SongSelectPromptBar>>()
+            .single(app.world())
+            .expect("Song Select prompt bar");
+        assert_eq!(
+            prompt.device,
+            dtx_ui::widget::nav_legend::PromptDevice::Mouse,
+            "the accepted click reaches prompt-source sync in the same update",
+        );
     }
 
     #[test]

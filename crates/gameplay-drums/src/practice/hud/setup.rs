@@ -573,7 +573,6 @@ pub fn practice_prompt_spec(
                 PromptAction::new("Select", [PromptTrigger::Verb(SystemVerb::Confirm)]),
                 PromptAction::new("Back", [PromptTrigger::Verb(SystemVerb::Back)]),
                 PromptAction::new("Select", [PromptTrigger::Mouse(MouseGesture::Click)]),
-                PromptAction::new("Scroll", [PromptTrigger::Mouse(MouseGesture::Wheel)]),
                 PromptAction::new("Set Loop", [PromptTrigger::Mouse(MouseGesture::Drag)]),
             ]),
             PracticeSurfaceFocus::Preview(_) => PromptSpec::new(vec![
@@ -627,7 +626,6 @@ pub fn practice_prompt_spec(
             PromptAction::new("Next Tab", [PromptTrigger::Verb(SystemVerb::NextTab)]),
             PromptAction::new("Back", [PromptTrigger::Verb(SystemVerb::Back)]),
             PromptAction::new("Select", [PromptTrigger::Mouse(MouseGesture::Click)]),
-            PromptAction::new("Scroll", [PromptTrigger::Mouse(MouseGesture::Wheel)]),
             PromptAction::new("Set Loop", [PromptTrigger::Mouse(MouseGesture::Drag)]),
         ]),
         PracticeTab::Progress => PromptSpec::new(vec![
@@ -655,7 +653,6 @@ pub fn practice_prompt_spec(
             ),
             PromptAction::new("Back", [PromptTrigger::Verb(SystemVerb::Back)]),
             PromptAction::new("Select", [PromptTrigger::Mouse(MouseGesture::Click)]),
-            PromptAction::new("Scroll", [PromptTrigger::Mouse(MouseGesture::Wheel)]),
         ]),
         PracticeTab::Preview => PromptSpec::new(vec![
             PromptAction::new(

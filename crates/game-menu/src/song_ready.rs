@@ -473,16 +473,22 @@ pub fn plugin(app: &mut App) {
         )
         .add_systems(
             Update,
+            (manage_song_ready_ui, song_ready_pointer_input)
+                .chain()
+                .before(game_shell::NavStackRefineSet)
+                .run_if(in_state(AppState::SongSelect)),
+        )
+        .add_systems(
+            Update,
             (
-                manage_song_ready_ui,
-                song_ready_nav_input.after(game_shell::NavRouterSet),
-                song_ready_pointer_input,
+                song_ready_nav_input,
                 sync_song_ready_prompt.before(PromptBarUpdateSet),
                 execute_ready_launch,
                 render_song_ready,
                 layout_song_ready,
             )
                 .chain()
+                .after(game_shell::NavRouterSet)
                 .run_if(in_state(AppState::SongSelect)),
         )
         .add_systems(
@@ -1892,10 +1898,13 @@ mod tests {
             bevy::state::app::StatesPlugin,
         ));
         app.init_state::<AppState>()
+            .add_plugins(game_shell::navigation::plugin)
+            .add_message::<dtx_input::SystemVerbHit>()
             .add_message::<NavAction>()
             .add_message::<TransitionRequest>()
             .add_message::<bevy::input::mouse::MouseWheel>()
             .add_message::<MouseIntent>()
+            .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<dtx_library::SongDb>()
             .init_resource::<crate::song_select::Selection>()
             .init_resource::<crate::song_select::SongSelectSelection>()
@@ -1943,6 +1952,16 @@ mod tests {
             .as_ref()
             .expect("prompt refresh set observes the Ready prompt");
         assert!(!observed.actions.iter().any(|action| action.text == "Start"));
+        let prompt = app
+            .world_mut()
+            .query::<&PromptBar>()
+            .single(app.world())
+            .expect("Song Ready prompt bar");
+        assert_eq!(
+            prompt.device,
+            dtx_ui::widget::nav_legend::PromptDevice::Mouse,
+            "the accepted card click reaches prompt-source sync in the same update",
+        );
     }
 
     #[test]

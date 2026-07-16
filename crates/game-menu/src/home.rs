@@ -80,12 +80,13 @@ pub fn plugin(app: &mut App) {
         .add_systems(OnExit(AppState::Title), despawn_stage::<HomeEntity>)
         .add_systems(
             Update,
-            (
-                home_input,
-                home_pointer_input,
-                execute_home_commands,
-                render_home_state,
-            )
+            home_pointer_input
+                .before(game_shell::NavRouterSet)
+                .run_if(in_state(AppState::Title)),
+        )
+        .add_systems(
+            Update,
+            (home_input, execute_home_commands, render_home_state)
                 .chain()
                 .after(game_shell::NavRouterSet)
                 .run_if(in_state(AppState::Title)),
@@ -652,6 +653,8 @@ mod tests {
         let mut app = App::new();
         app.add_plugins((bevy::MinimalPlugins, bevy::state::app::StatesPlugin));
         app.init_state::<AppState>()
+            .add_plugins(game_shell::navigation::plugin)
+            .add_message::<dtx_input::SystemVerbHit>()
             .add_message::<NavAction>()
             .add_message::<MouseIntent>()
             .add_message::<TransitionRequest>()
@@ -676,5 +679,38 @@ mod tests {
             .count();
         assert_eq!(count, 3);
         assert_eq!(app.world().resource::<HomeState>().focused, HomeItem::Play);
+
+        let exit = {
+            let world = app.world_mut();
+            let mut buttons = world.query::<(Entity, &HomeMenuButton)>();
+            buttons
+                .iter(world)
+                .find_map(|(entity, button)| (button.0 == HomeItem::Exit).then_some(entity))
+                .expect("Exit button exists")
+        };
+        app.world_mut()
+            .entity_mut(exit)
+            .insert(Interaction::Pressed);
+
+        app.update();
+
+        assert_eq!(
+            app.world().resource::<HomeState>().exit_dialog,
+            ExitChoice::Cancel,
+            "the accepted click opens the dialog in the same update",
+        );
+        let prompt_devices = app
+            .world_mut()
+            .query::<&dtx_ui::widget::nav_legend::PromptBar>()
+            .iter(app.world())
+            .map(|prompt| prompt.device)
+            .collect::<Vec<_>>();
+        assert!(
+            !prompt_devices.is_empty()
+                && prompt_devices
+                    .iter()
+                    .all(|device| *device == dtx_ui::widget::nav_legend::PromptDevice::Mouse),
+            "the accepted click reaches prompt-source sync in the same update",
+        );
     }
 }

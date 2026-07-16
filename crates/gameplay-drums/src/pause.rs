@@ -333,7 +333,13 @@ pub(super) fn plugin(app: &mut App) {
         )
         .add_systems(
             Update,
-            (pause_pointer_emit, pause_menu_input, sync_pause_prompt)
+            pause_pointer_emit
+                .before(game_shell::NavRouterSet)
+                .run_if(in_state(PauseState::Paused)),
+        )
+        .add_systems(
+            Update,
+            (pause_menu_input, sync_pause_prompt)
                 .chain()
                 .after(game_shell::NavRouterSet)
                 .after(toggle_pause)
@@ -1469,6 +1475,66 @@ mod tests {
                 .count(),
             0,
             "raw Escape must not require a routed Back action",
+        );
+    }
+
+    #[test]
+    fn accepted_pause_click_updates_effect_and_prompt_source_in_one_update() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_plugins(game_shell::navigation::plugin)
+            .add_message::<dtx_input::SystemVerbHit>()
+            .insert_resource(State::new(AppState::Performance))
+            .insert_resource(State::new(PauseState::Paused))
+            .init_resource::<NextState<PauseState>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<TransitionRequest>()
+            .add_message::<crate::practice::OpenPracticeSettings>()
+            .add_message::<crate::seek::SeekToChartTime>()
+            .add_message::<crate::events::LaneHit>()
+            .add_message::<crate::events::InputHit>()
+            .init_resource::<crate::seek::SeekAcknowledgement>()
+            .init_resource::<crate::input::PendingLaneInputs>()
+            .init_resource::<crate::timeline::ChipTimeline>()
+            .init_resource::<crate::resources::GameplayClock>()
+            .init_resource::<PracticeIntent>()
+            .init_resource::<game_shell::CompletedRunContext>()
+            .init_resource::<crate::results_analysis::NormalPlayEventStream>()
+            .init_resource::<crate::perf_hotkeys::PerfHotkeyDraft>()
+            .init_resource::<crate::resources::ScrollSettings>()
+            .init_resource::<crate::resources::InputOffsetMs>()
+            .init_resource::<crate::resources::BgmAdjustState>()
+            .init_resource::<crate::resources::ShowTimingLines>()
+            .init_resource::<crate::resources::LaneDisplayState>()
+            .init_resource::<crate::resources::DrumAudioSettings>()
+            .init_resource::<dtx_audio::BgmHandle>()
+            .init_resource::<Assets<AudioInstance>>()
+            .add_plugins(super::plugin);
+        app.world_mut()
+            .spawn((PauseItemKind::QuickSettings, Interaction::Pressed));
+        let prompt = app
+            .world_mut()
+            .spawn((
+                PausePromptBar,
+                PromptBarBundle::new(pause_prompt_spec(PauseView::Menu)),
+            ))
+            .id();
+
+        app.update();
+
+        assert_eq!(
+            *app.world().resource::<PauseView>(),
+            PauseView::QuickSettings,
+            "the accepted row click reaches the pause reducer in the same update",
+        );
+        assert_eq!(
+            app.world()
+                .entity(prompt)
+                .get::<PromptBar>()
+                .expect("pause prompt bar")
+                .device,
+            dtx_ui::widget::nav_legend::PromptDevice::Mouse,
+            "the accepted click reaches prompt-source sync in the same update",
         );
     }
 
