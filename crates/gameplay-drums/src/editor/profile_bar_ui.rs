@@ -88,6 +88,7 @@ pub fn plugin(app: &mut App) {
                 handle_bar_action_buttons,
             )
                 .in_set(ProfileBarInteractionSet)
+                .in_set(super::CommittedInputWriteSet)
                 .run_if(in_state(game_shell::AppState::Performance))
                 .run_if(super::editor_open),
         );
@@ -480,14 +481,17 @@ fn apply_kv_effect<T: Clone + PartialEq>(
     save_fn: impl FnOnce(
         &dtx_input::profiles::ProfileRegistry<T>,
     ) -> Result<(), dtx_input::profiles::RegistryIoError>,
-) -> Result<Option<ProfileDraft<T>>, String> {
+) -> Result<(Option<ProfileDraft<T>>, bool), String> {
     let (save, select) = match effect {
-        DraftEffect::Noop => return Ok(None),
+        DraftEffect::Noop => return Ok((None, false)),
         DraftEffect::ResetDraft => {
-            return Ok(Some(ProfileDraft::clean(
-                draft.selected.clone(),
-                draft.saved.clone(),
-            )));
+            return Ok((
+                Some(ProfileDraft::clean(
+                    draft.selected.clone(),
+                    draft.saved.clone(),
+                )),
+                false,
+            ));
         }
         DraftEffect::Transaction { save, select } => (save, select),
     };
@@ -522,7 +526,10 @@ fn apply_kv_effect<T: Clone + PartialEq>(
     }
     let registry = super::commit_registry_actions(startup, builtins, actions, save_fn)?;
     let value = active_value(&registry);
-    Ok(Some(ProfileDraft::clean(registry.active.clone(), value)))
+    Ok((
+        Some(ProfileDraft::clean(registry.active.clone(), value)),
+        true,
+    ))
 }
 
 /// Apply one `DraftEffect<LaneProfile>` — the lane-registry mirror of
@@ -568,6 +575,11 @@ fn apply_lane_effect(
 /// (auto-naming Save on a built-in, mirroring the close guard), reduces it
 /// against the draft, and applies the resulting effect. Returns whether
 /// keyboard/MIDI `LiveBindings` need recomposing.
+pub(super) struct DirtyResolution {
+    pub refresh_live: bool,
+    pub committed_input: bool,
+}
+
 pub(super) fn resolve_dirty(
     kind: ProfileKind,
     pending: &profile_state::PendingProfileAction,
@@ -575,7 +587,7 @@ pub(super) fn resolve_dirty(
     decision: profile_state::CloseDecision,
     session: &mut CustomizeSession,
     lane_draft: &mut LaneProfileDraft,
-) -> Result<bool, String> {
+) -> Result<DirtyResolution, String> {
     use profile_state::{reduce_dirty_action, CloseDecision, DirtyDecision};
 
     let dirty_decision = match decision {
@@ -597,7 +609,7 @@ pub(super) fn resolve_dirty(
             )
             .map_err(|error| error.to_string())?;
             let builtins = dtx_input::profiles::keyboard_builtins();
-            let next = apply_kv_effect(
+            let (next, committed_input) = apply_kv_effect(
                 effect,
                 &session.0.keyboard,
                 &builtins,
@@ -614,14 +626,17 @@ pub(super) fn resolve_dirty(
             if let Some(draft) = next {
                 session.0.keyboard = draft;
             }
-            Ok(changed)
+            Ok(DirtyResolution {
+                refresh_live: changed,
+                committed_input,
+            })
         }
         ProfileKind::Midi => {
             let effect =
                 reduce_dirty_action(&session.0.midi, builtin_selected, pending, dirty_decision)
                     .map_err(|error| error.to_string())?;
             let builtins = dtx_input::profiles::midi_builtins();
-            let next = apply_kv_effect(
+            let (next, committed_input) = apply_kv_effect(
                 effect,
                 &session.0.midi,
                 &builtins,
@@ -638,7 +653,10 @@ pub(super) fn resolve_dirty(
             if let Some(draft) = next {
                 session.0.midi = draft;
             }
-            Ok(changed)
+            Ok(DirtyResolution {
+                refresh_live: changed,
+                committed_input,
+            })
         }
         ProfileKind::Lanes => {
             let effect =
@@ -648,7 +666,10 @@ pub(super) fn resolve_dirty(
                 lane_draft.0 = draft.clone();
                 session.0.lanes = draft;
             }
-            Ok(false)
+            Ok(DirtyResolution {
+                refresh_live: false,
+                committed_input: false,
+            })
         }
         ProfileKind::Settings => unreachable!("settings are not a profile"),
     }
@@ -937,6 +958,7 @@ fn handle_selector_item_click(
     mut dialog: ResMut<profile_dialog::ProfileDialogState>,
     mut error: ResMut<ProfileUiErrorState>,
     mut popup: ResMut<ProfileBarPopup>,
+    mut input_commits: MessageWriter<dtx_input::CommittedInputProfilesChanged>,
 ) {
     let Some(kind) = bar_kind(active.0, *segment) else {
         return;
@@ -965,6 +987,7 @@ fn handle_selector_item_click(
         Ok(()) => {
             error.0 = None;
             refresh_live_bindings(kind, &session, &mut live, &mut rev);
+            super::publish_input_commit(kind, &mut input_commits);
         }
         Err(message) => error.0 = Some(ui_error(kind, message)),
     }
@@ -983,6 +1006,7 @@ fn handle_bar_action_buttons(
     mut dialog_kind: ResMut<DialogKind>,
     mut error: ResMut<ProfileUiErrorState>,
     mut popup: ResMut<ProfileBarPopup>,
+    mut input_commits: MessageWriter<dtx_input::CommittedInputProfilesChanged>,
 ) {
     let Some(kind) = bar_kind(active.0, *segment) else {
         return;
@@ -1005,6 +1029,7 @@ fn handle_bar_action_buttons(
             match super::save_dirty_kind(kind, &session.0) {
                 Ok(()) => {
                     error.0 = None;
+                    super::publish_input_commit(kind, &mut input_commits);
                     match kind {
                         ProfileKind::Keyboard => {
                             session.0.keyboard = session.0.keyboard.saved_now()

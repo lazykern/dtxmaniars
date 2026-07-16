@@ -1171,8 +1171,9 @@ fn refresh_ports_on_open(
     }
 }
 
-/// ◂ / ▸ on the port row: cycle `MidiPortList`, set `LiveBindings.midi.port`
-/// (which triggers the reconnect), and bump `BindingsRev` to repaint. No-op
+/// ◂ / ▸ on the port row: cycle `MidiPortList`, set the draft
+/// `LiveBindings.midi.port`, and bump `BindingsRev` to repaint. The real MIDI
+/// source reconnects only after a successful profile commit. No-op
 /// when no ports are available.
 fn handle_port_cycle(
     q: Query<(&Interaction, &PortCycle), Changed<Interaction>>,

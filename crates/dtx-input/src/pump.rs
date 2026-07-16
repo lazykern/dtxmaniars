@@ -124,7 +124,7 @@ pub fn plugin(app: &mut App) {
             .add_systems(Startup, connect_midi.after(ProfileReloadSet))
             .add_systems(
                 Update,
-                connect_midi.run_if(
+                connect_midi.after(ProfileReloadSet).run_if(
                     resource_changed::<ActiveInputProfiles>
                         .or_else(on_real_timer(std::time::Duration::from_secs(1))),
                 ),

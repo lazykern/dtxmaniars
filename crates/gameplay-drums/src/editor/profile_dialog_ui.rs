@@ -87,6 +87,7 @@ pub fn plugin(app: &mut App) {
                     .after(super::ui::close_on_escape),
                 update_profile_dialog_focus_ring,
             )
+                .in_set(super::CommittedInputWriteSet)
                 .run_if(in_state(game_shell::AppState::Performance)),
         )
         .add_systems(OnExit(game_shell::AppState::Performance), despawn_dialog);
@@ -435,6 +436,7 @@ fn handle_name_dialog_input(
     mut live: ResMut<LiveBindings>,
     mut rev: ResMut<super::bindings_panel::BindingsRev>,
     mut error: ResMut<ProfileUiErrorState>,
+    mut input_commits: MessageWriter<dtx_input::CommittedInputProfilesChanged>,
 ) {
     if !matches!(*dialog, ProfileDialogState::Name { .. }) {
         chars.clear();
@@ -454,6 +456,7 @@ fn handle_name_dialog_input(
             &mut live,
             &mut rev,
             &mut error,
+            &mut input_commits,
         );
         chars.clear();
         return;
@@ -502,6 +505,7 @@ fn submit_name_dialog(
     live: &mut LiveBindings,
     rev: &mut super::bindings_panel::BindingsRev,
     error: &mut ProfileUiErrorState,
+    input_commits: &mut MessageWriter<dtx_input::CommittedInputProfilesChanged>,
 ) {
     let Some(kind) = kind else {
         *dialog = ProfileDialogState::Closed;
@@ -535,6 +539,7 @@ fn submit_name_dialog(
         Ok(()) => {
             error.0 = None;
             profile_bar_ui::refresh_live_bindings(kind, session, live, rev);
+            super::publish_input_commit(kind, input_commits);
         }
         Err(message) => error.0 = Some(profile_bar_ui::ui_error(kind, message)),
     }
@@ -555,6 +560,7 @@ fn dispatch_dialog_button(
     live: &mut LiveBindings,
     rev: &mut super::bindings_panel::BindingsRev,
     error: &mut ProfileUiErrorState,
+    input_commits: &mut MessageWriter<dtx_input::CommittedInputProfilesChanged>,
 ) {
     let snapshot = dialog.clone();
     match (&snapshot, pressed) {
@@ -567,6 +573,7 @@ fn dispatch_dialog_button(
                 Ok(()) => {
                     error.0 = None;
                     profile_bar_ui::refresh_live_bindings(kind, session, live, rev);
+                    super::publish_input_commit(kind, input_commits);
                 }
                 Err(message) => error.0 = Some(profile_bar_ui::ui_error(kind, message)),
             }
@@ -592,10 +599,13 @@ fn dispatch_dialog_button(
                 session,
                 lane_draft,
             ) {
-                Ok(needs_refresh) => {
+                Ok(resolution) => {
                     error.0 = None;
-                    if needs_refresh {
+                    if resolution.refresh_live {
                         profile_bar_ui::refresh_live_bindings(kind, session, live, rev);
+                    }
+                    if resolution.committed_input {
+                        super::publish_input_commit(kind, input_commits);
                     }
                 }
                 Err(message) => error.0 = Some(profile_bar_ui::ui_error(kind, message)),
@@ -604,6 +614,9 @@ fn dispatch_dialog_button(
         }
         (ProfileDialogState::CorruptReset { kind, .. }, DialogButton::CorruptConfirm) => {
             let result = backup_and_reset(*kind);
+            if super::should_publish_input_commit(*kind, result.is_ok()) {
+                input_commits.write_default();
+            }
             *dialog = profile_dialog::apply_reset_outcome(*kind, result);
         }
         (ProfileDialogState::CorruptReset { .. }, DialogButton::CorruptCancel) => {
@@ -624,6 +637,7 @@ fn handle_dialog_buttons(
     mut live: ResMut<LiveBindings>,
     mut rev: ResMut<super::bindings_panel::BindingsRev>,
     mut error: ResMut<ProfileUiErrorState>,
+    mut input_commits: MessageWriter<dtx_input::CommittedInputProfilesChanged>,
 ) {
     let Some(pressed) = buttons
         .iter()
@@ -641,6 +655,7 @@ fn handle_dialog_buttons(
         &mut live,
         &mut rev,
         &mut error,
+        &mut input_commits,
     );
 }
 
@@ -660,6 +675,7 @@ fn handle_dialog_keys(
     mut live: ResMut<LiveBindings>,
     mut rev: ResMut<super::bindings_panel::BindingsRev>,
     mut error: ResMut<ProfileUiErrorState>,
+    mut input_commits: MessageWriter<dtx_input::CommittedInputProfilesChanged>,
 ) {
     let buttons = dialog_buttons(&dialog);
     if buttons.is_empty() || dialog.is_changed() {
@@ -691,6 +707,7 @@ fn handle_dialog_keys(
             &mut live,
             &mut rev,
             &mut error,
+            &mut input_commits,
         );
     }
 }
@@ -798,7 +815,8 @@ mod tests {
     #[test]
     fn escape_dismisses_confirm_delete_without_deleting() {
         let mut app = App::new();
-        app.init_resource::<ButtonInput<KeyCode>>()
+        app.add_message::<dtx_input::CommittedInputProfilesChanged>()
+            .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<DialogKind>()
             .init_resource::<ProfileDialogFocus>()
             .init_resource::<CustomizeSession>()
