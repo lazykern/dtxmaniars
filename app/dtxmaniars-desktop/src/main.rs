@@ -12,7 +12,9 @@ use dtx_timing as dtx_timing_plugin;
 use dtx_ui::REF_HEIGHT;
 use game_menu::GameMenuPlugin;
 use game_results::GameResultsPlugin;
-use game_shell::{AppState, EGameMode, GameShellPlugin, ScoreStoreResource};
+use game_shell::{
+    AppState, EGameMode, GameShellPlugin, PromptSourcePreference, ScoreStoreResource,
+};
 use gameplay_drums::DrumsPlugin;
 
 #[cfg(feature = "brp")]
@@ -23,10 +25,13 @@ fn main() {
     let config_report = dtx_config::load_with_report(&dtx_config::default_path());
     let accessibility_policy =
         dtx_ui::AccessibilityPolicy::from(&config_report.config.accessibility);
+    let prompt_source_preference =
+        PromptSourcePreference::from(config_report.config.accessibility.prompt_source);
     let startup_config_warning = dtx_ui::StartupConfigWarning(config_report.warning);
 
     let mut app = App::new();
     app.insert_resource(accessibility_policy)
+        .insert_resource(prompt_source_preference)
         .insert_resource(startup_config_warning);
     app.add_plugins(
         DefaultPlugins
