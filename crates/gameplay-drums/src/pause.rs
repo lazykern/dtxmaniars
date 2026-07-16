@@ -18,8 +18,12 @@ use bevy_kira_audio::prelude::AudioInstance;
 use dtx_audio::{BgmHandle, DrumPolyphony};
 use dtx_input::SystemVerb;
 use dtx_ui::theme::Theme;
+use dtx_ui::widget::nav_legend::{
+    MouseGesture, PromptAction, PromptBar, PromptBarBundle, PromptBarUpdateSet, PromptSpec,
+    PromptTrigger,
+};
 use game_shell::{
-    request_transition, AppState, PauseState, PracticeIntent, PracticeOrigin,
+    request_transition, AppState, MouseIntent, PauseState, PracticeIntent, PracticeOrigin,
     PracticeRecommendation, PracticeRequest, TransitionRequest,
 };
 
@@ -115,6 +119,9 @@ struct PauseMenuContent;
 
 #[derive(Component)]
 struct QuickSettingsContent;
+
+#[derive(Component)]
+struct PausePromptBar;
 
 #[derive(Component, Debug, Clone, Copy)]
 struct QuickAdjustButton {
@@ -326,9 +333,11 @@ pub(super) fn plugin(app: &mut App) {
         )
         .add_systems(
             Update,
-            (pause_pointer_emit, pause_menu_input, refresh_pause_legend)
+            (pause_pointer_emit, pause_menu_input, sync_pause_prompt)
                 .chain()
                 .after(game_shell::NavRouterSet)
+                .after(toggle_pause)
+                .before(PromptBarUpdateSet)
                 .run_if(in_state(PauseState::Paused)),
         )
         .add_systems(
@@ -615,7 +624,6 @@ fn spawn_overlay(
     mut quick_selection: ResMut<QuickSettingsSelection>,
     mut view: ResMut<PauseView>,
     practice: Option<Res<crate::practice::PracticeSession>>,
-    midi: Option<Res<game_shell::MidiConnected>>,
 ) {
     selection.0 = 0;
     quick_selection.0 = 0;
@@ -751,74 +759,64 @@ fn spawn_overlay(
                     }
                 }
             });
-            let legend = pause_legend(PauseView::Menu, midi.is_some_and(|m| m.0));
-            dtx_ui::widget::nav_legend::spawn_nav_legend(root, &theme, legend);
+            root.spawn((
+                PausePromptBar,
+                PromptBarBundle::new(pause_prompt_spec(PauseView::Menu)),
+            ));
         });
 }
 
-fn pause_legend(
-    view: PauseView,
-    midi: bool,
-) -> &'static [dtx_ui::widget::nav_legend::LegendItem<'static>] {
-    match (view, midi) {
-        (PauseView::Menu, true) => &[
-            ("HH", "up"),
-            ("CY", "down"),
-            ("BD", "select"),
-            ("SD", "resume"),
-        ],
-        (PauseView::Menu, false) => &[("↑/↓", "move"), ("Enter", "select"), ("Esc", "resume")],
-        (PauseView::QuickSettings, true) => &[
-            ("HH/CY", "move"),
-            ("HT/LT", "adjust"),
-            ("BD", "confirm"),
-            ("SD", "back"),
-        ],
-        (PauseView::QuickSettings, false) => &[
-            ("↑/↓", "move"),
-            ("←/→", "adjust"),
-            ("Enter", "confirm"),
-            ("Esc", "back"),
-        ],
+fn pause_prompt_spec(view: PauseView) -> PromptSpec {
+    match view {
+        PauseView::Menu => PromptSpec::new(vec![
+            PromptAction::new(
+                "Move",
+                [
+                    PromptTrigger::Verb(SystemVerb::NavigateUp),
+                    PromptTrigger::Verb(SystemVerb::NavigateDown),
+                ],
+            ),
+            PromptAction::new(
+                "Select",
+                [
+                    PromptTrigger::Verb(SystemVerb::Confirm),
+                    PromptTrigger::Mouse(MouseGesture::Click),
+                ],
+            ),
+            PromptAction::new("Resume", [PromptTrigger::Verb(SystemVerb::Back)]),
+        ]),
+        PauseView::QuickSettings => PromptSpec::new(vec![
+            PromptAction::new(
+                "Move",
+                [
+                    PromptTrigger::Verb(SystemVerb::NavigateUp),
+                    PromptTrigger::Verb(SystemVerb::NavigateDown),
+                ],
+            ),
+            PromptAction::new(
+                "Adjust",
+                [
+                    PromptTrigger::Verb(SystemVerb::NavigateLeft),
+                    PromptTrigger::Verb(SystemVerb::NavigateRight),
+                ],
+            ),
+            PromptAction::new("Confirm", [PromptTrigger::Verb(SystemVerb::Confirm)]),
+            PromptAction::new("Back", [PromptTrigger::Verb(SystemVerb::Back)]),
+            PromptAction::new("Select", [PromptTrigger::Mouse(MouseGesture::Click)]),
+        ]),
     }
 }
 
-fn refresh_pause_legend(
-    mut commands: Commands,
-    view: Res<PauseView>,
-    midi: Option<Res<game_shell::MidiConnected>>,
-    overlays: Query<Entity, With<PauseOverlay>>,
-    legends: Query<Entity, With<dtx_ui::widget::nav_legend::NavLegend>>,
-    parents: Query<&ChildOf>,
-) {
-    if !view.is_changed()
-        && !midi
-            .as_ref()
-            .is_some_and(|connected| connected.is_changed())
-    {
+fn sync_pause_prompt(view: Res<PauseView>, mut bars: Query<&mut PromptBar, With<PausePromptBar>>) {
+    if !view.is_changed() {
         return;
     }
-    let Ok(root) = overlays.single() else {
-        return;
-    };
-    for legend in &legends {
-        let mut ancestor = legend;
-        while let Ok(parent) = parents.get(ancestor) {
-            ancestor = parent.parent();
-            if ancestor == root {
-                commands.entity(legend).despawn();
-                break;
-            }
+    let spec = pause_prompt_spec(*view);
+    for mut bar in &mut bars {
+        if bar.spec != spec {
+            bar.spec = spec.clone();
         }
     }
-    let theme = Theme::default();
-    commands.entity(root).with_children(|overlay| {
-        dtx_ui::widget::nav_legend::spawn_nav_legend(
-            overlay,
-            &theme,
-            pause_legend(*view, midi.is_some_and(|connected| connected.0)),
-        );
-    });
 }
 
 fn despawn_overlay(mut commands: Commands, overlays: Query<Entity, With<PauseOverlay>>) {
@@ -849,6 +847,7 @@ fn pause_pointer_emit(
         ),
     >,
     mut out: MessageWriter<game_shell::NavAction>,
+    mut mouse_intents: MessageWriter<MouseIntent>,
 ) {
     use game_shell::{InputSource, NavAction, SystemVerb};
     let context = if practice.is_some() {
@@ -865,10 +864,11 @@ fn pause_pointer_emit(
             *view = PauseView::Menu;
             out.write(NavAction {
                 verb: SystemVerb::Confirm,
-                source: InputSource::Keyboard,
+                source: InputSource::Mouse,
                 coarse: false,
                 repeated: false,
             });
+            mouse_intents.write(MouseIntent);
         }
     }
     for (setting, interaction) in &quick_rows {
@@ -884,10 +884,11 @@ fn pause_pointer_emit(
                 } else {
                     SystemVerb::Increase
                 },
-                source: InputSource::Keyboard,
+                source: InputSource::Mouse,
                 coarse: false,
                 repeated: false,
             });
+            mouse_intents.write(MouseIntent);
         }
     }
     for (button, interaction) in &adjust_buttons {
@@ -906,10 +907,11 @@ fn pause_pointer_emit(
                 } else {
                     SystemVerb::Increase
                 },
-                source: InputSource::Keyboard,
+                source: InputSource::Mouse,
                 coarse: false,
                 repeated: false,
             });
+            mouse_intents.write(MouseIntent);
         }
     }
 }
@@ -962,7 +964,7 @@ pub(crate) fn pause_menu_input(
                 }
                 // Router keyboard arrows arrive as NavigateLeft/Right
                 // (PauseMenu is not an edit context); Decrease/Increase kept
-                // for pads and pointer emitters.
+                // for pointer and legacy writers.
                 SystemVerb::Decrease | SystemVerb::NavigateLeft => adjustment = -1,
                 SystemVerb::Increase | SystemVerb::NavigateRight => adjustment = 1,
                 SystemVerb::Confirm => confirm = true,
@@ -1229,35 +1231,32 @@ mod tests {
         );
     }
 
+    fn advertises(
+        spec: &dtx_ui::widget::nav_legend::PromptSpec,
+        verb: SystemVerb,
+        text: &str,
+    ) -> bool {
+        use dtx_ui::widget::nav_legend::PromptTrigger;
+
+        spec.actions.iter().any(|action| {
+            action.text == text && action.triggers.contains(&PromptTrigger::Verb(verb))
+        })
+    }
+
     #[test]
-    fn pause_legend_is_generated_from_the_active_view() {
-        assert_eq!(
-            pause_legend(PauseView::Menu, true),
-            &[
-                ("HH", "up"),
-                ("CY", "down"),
-                ("BD", "select"),
-                ("SD", "resume"),
-            ]
-        );
-        assert_eq!(
-            pause_legend(PauseView::QuickSettings, true),
-            &[
-                ("HH/CY", "move"),
-                ("HT/LT", "adjust"),
-                ("BD", "confirm"),
-                ("SD", "back"),
-            ]
-        );
-        assert_eq!(
-            pause_legend(PauseView::QuickSettings, false),
-            &[
-                ("↑/↓", "move"),
-                ("←/→", "adjust"),
-                ("Enter", "confirm"),
-                ("Esc", "back"),
-            ]
-        );
+    fn pause_menu_prompt_is_semantic_and_device_neutral() {
+        let spec = pause_prompt_spec(PauseView::Menu);
+        assert!(advertises(&spec, SystemVerb::NavigateUp, "Move"));
+        assert!(advertises(&spec, SystemVerb::Confirm, "Select"));
+        assert!(advertises(&spec, SystemVerb::Back, "Resume"));
+    }
+
+    #[test]
+    fn quick_settings_prompt_advertises_adjustment() {
+        let spec = pause_prompt_spec(PauseView::QuickSettings);
+        assert!(advertises(&spec, SystemVerb::NavigateLeft, "Adjust"));
+        assert!(advertises(&spec, SystemVerb::Confirm, "Confirm"));
+        assert!(advertises(&spec, SystemVerb::Back, "Back"));
     }
 
     fn descendant_count<T: Component>(world: &mut World, root: Entity) -> usize {
@@ -1298,19 +1297,19 @@ mod tests {
 
     fn spawn_test_pause_overlay(mut commands: Commands) {
         commands.spawn(PauseOverlay).with_children(|root| {
-            dtx_ui::widget::nav_legend::spawn_nav_legend(
-                root,
-                &Theme::default(),
-                pause_legend(PauseView::Menu, false),
-            );
+            root.spawn((
+                PausePromptBar,
+                dtx_ui::widget::nav_legend::PromptBarBundle::new(pause_prompt_spec(
+                    PauseView::Menu,
+                )),
+            ));
         });
     }
 
     #[test]
-    fn pause_legend_refresh_preserves_running_mini_strip_through_resume() {
+    fn pause_prompt_refresh_preserves_running_mini_strip_through_resume() {
         let mut world = World::new();
         world.insert_resource(PauseView::QuickSettings);
-        world.insert_resource(game_shell::MidiConnected(false));
         world
             .run_system_once(crate::practice::hud::mini_strip::spawn_mini_strip)
             .expect("mini strip spawns");
@@ -1327,36 +1326,38 @@ mod tests {
             .expect("pause overlay");
 
         world
-            .run_system_once(refresh_pause_legend)
-            .expect("quick settings legend refreshes");
+            .run_system_once(sync_pause_prompt)
+            .expect("quick settings prompt refreshes");
         assert_eq!(
-            descendant_count::<dtx_ui::widget::nav_legend::NavLegend>(&mut world, mini_strip),
+            descendant_count::<dtx_ui::widget::nav_legend::PromptBar>(&mut world, overlay),
             1
         );
-        assert_eq!(
-            descendant_count::<dtx_ui::widget::nav_legend::NavLegend>(&mut world, overlay),
-            1
-        );
+        let prompt = world
+            .query::<&dtx_ui::widget::nav_legend::PromptBar>()
+            .single(&world)
+            .expect("pause prompt bar");
+        assert_eq!(prompt.spec, pause_prompt_spec(PauseView::QuickSettings));
 
         *world.resource_mut::<PauseView>() = PauseView::Menu;
         world
-            .run_system_once(refresh_pause_legend)
-            .expect("pause menu legend refreshes");
+            .run_system_once(sync_pause_prompt)
+            .expect("pause menu prompt refreshes");
         world
-            .run_system_once(refresh_pause_legend)
-            .expect("unchanged pause menu refresh is a no-op");
+            .run_system_once(sync_pause_prompt)
+            .expect("unchanged pause menu prompt refresh is a no-op");
         assert_eq!(
-            descendant_count::<dtx_ui::widget::nav_legend::NavLegend>(&mut world, overlay),
+            descendant_count::<dtx_ui::widget::nav_legend::PromptBar>(&mut world, overlay),
             1
         );
+        let prompt = world
+            .query::<&dtx_ui::widget::nav_legend::PromptBar>()
+            .single(&world)
+            .expect("pause prompt bar");
+        assert_eq!(prompt.spec, pause_prompt_spec(PauseView::Menu));
 
         world
             .run_system_once(despawn_overlay)
             .expect("pause overlay despawns on resume");
-        assert_eq!(
-            descendant_count::<dtx_ui::widget::nav_legend::NavLegend>(&mut world, mini_strip),
-            1
-        );
         let text = descendant_text(&mut world, mini_strip);
         for expected in ["Esc", "Pause", "Tab", "Settings"] {
             assert_eq!(
@@ -1367,6 +1368,126 @@ mod tests {
                 "running mini-strip legend must retain exactly one {expected:?}: {text:?}"
             );
         }
+    }
+
+    #[test]
+    fn pause_pointer_press_emits_mouse_intent_while_hover_does_not() {
+        use bevy::ecs::message::Messages;
+
+        let mut world = World::new();
+        world.init_resource::<PauseSelection>();
+        world.init_resource::<QuickSettingsSelection>();
+        world.init_resource::<PauseView>();
+        world.init_resource::<Messages<game_shell::NavAction>>();
+        world.init_resource::<Messages<game_shell::MouseIntent>>();
+        let row = world
+            .spawn((PauseItemKind::Resume, Interaction::Hovered))
+            .id();
+
+        world
+            .run_system_once(pause_pointer_emit)
+            .expect("pause pointer system runs for hover");
+        assert_eq!(
+            world
+                .resource_mut::<Messages<game_shell::MouseIntent>>()
+                .drain()
+                .count(),
+            0,
+        );
+        assert_eq!(
+            world
+                .resource_mut::<Messages<game_shell::NavAction>>()
+                .drain()
+                .count(),
+            0,
+        );
+
+        world.entity_mut(row).insert(Interaction::Pressed);
+        world
+            .run_system_once(pause_pointer_emit)
+            .expect("pause pointer system runs for press");
+        assert_eq!(
+            world
+                .resource_mut::<Messages<game_shell::MouseIntent>>()
+                .drain()
+                .count(),
+            1,
+        );
+        let actions = world
+            .resource_mut::<Messages<game_shell::NavAction>>()
+            .drain()
+            .collect::<Vec<_>>();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].source, game_shell::InputSource::Mouse);
+    }
+
+    #[test]
+    fn raw_escape_from_quick_settings_syncs_menu_prompt_in_the_same_update() {
+        use bevy::ecs::message::Messages;
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(State::new(AppState::Performance))
+            .insert_resource(State::new(PauseState::Paused))
+            .init_resource::<NextState<PauseState>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<game_shell::LiveVerb>()
+            .add_message::<game_shell::NavAction>()
+            .add_message::<game_shell::MouseIntent>()
+            .add_message::<TransitionRequest>()
+            .add_message::<crate::practice::OpenPracticeSettings>()
+            .add_message::<crate::seek::SeekToChartTime>()
+            .add_message::<crate::events::LaneHit>()
+            .add_message::<crate::events::InputHit>()
+            .init_resource::<crate::seek::SeekAcknowledgement>()
+            .init_resource::<crate::input::PendingLaneInputs>()
+            .init_resource::<crate::timeline::ChipTimeline>()
+            .init_resource::<crate::resources::GameplayClock>()
+            .init_resource::<PracticeIntent>()
+            .init_resource::<game_shell::CompletedRunContext>()
+            .init_resource::<crate::results_analysis::NormalPlayEventStream>()
+            .init_resource::<crate::perf_hotkeys::PerfHotkeyDraft>()
+            .init_resource::<crate::resources::ScrollSettings>()
+            .init_resource::<crate::resources::InputOffsetMs>()
+            .init_resource::<crate::resources::BgmAdjustState>()
+            .init_resource::<crate::resources::ShowTimingLines>()
+            .init_resource::<crate::resources::LaneDisplayState>()
+            .init_resource::<crate::resources::DrumAudioSettings>()
+            .init_resource::<dtx_audio::BgmHandle>()
+            .init_resource::<Assets<AudioInstance>>()
+            .add_plugins(super::plugin);
+
+        *app.world_mut().resource_mut::<PauseView>() = PauseView::QuickSettings;
+        let prompt = app
+            .world_mut()
+            .spawn((
+                PausePromptBar,
+                PromptBarBundle::new(pause_prompt_spec(PauseView::QuickSettings)),
+            ))
+            .id();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Escape);
+
+        app.update();
+
+        assert_eq!(*app.world().resource::<PauseView>(), PauseView::Menu);
+        assert_eq!(
+            app.world()
+                .entity(prompt)
+                .get::<PromptBar>()
+                .expect("tagged pause prompt")
+                .spec,
+            pause_prompt_spec(PauseView::Menu),
+        );
+        assert_eq!(
+            app.world()
+                .resource::<Messages<game_shell::NavAction>>()
+                .iter_current_update_messages()
+                .count(),
+            0,
+            "raw Escape must not require a routed Back action",
+        );
     }
 
     #[test]
