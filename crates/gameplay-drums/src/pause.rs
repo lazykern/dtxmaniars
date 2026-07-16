@@ -1479,6 +1479,58 @@ mod tests {
     }
 
     #[test]
+    fn raw_escape_pauses_when_input_readiness_has_no_midi_device() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(State::new(AppState::Performance))
+            .insert_resource(State::new(PauseState::Running))
+            .init_resource::<NextState<PauseState>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<dtx_input::InputReadiness>()
+            .add_message::<game_shell::LiveVerb>()
+            .add_message::<game_shell::NavAction>()
+            .add_message::<game_shell::MouseIntent>()
+            .add_message::<TransitionRequest>()
+            .add_message::<crate::practice::OpenPracticeSettings>()
+            .add_message::<crate::seek::SeekToChartTime>()
+            .add_message::<crate::events::LaneHit>()
+            .add_message::<crate::events::InputHit>()
+            .init_resource::<crate::seek::SeekAcknowledgement>()
+            .init_resource::<crate::input::PendingLaneInputs>()
+            .init_resource::<crate::timeline::ChipTimeline>()
+            .init_resource::<crate::resources::GameplayClock>()
+            .init_resource::<PracticeIntent>()
+            .init_resource::<game_shell::CompletedRunContext>()
+            .init_resource::<crate::results_analysis::NormalPlayEventStream>()
+            .init_resource::<crate::perf_hotkeys::PerfHotkeyDraft>()
+            .init_resource::<crate::resources::ScrollSettings>()
+            .init_resource::<crate::resources::InputOffsetMs>()
+            .init_resource::<crate::resources::BgmAdjustState>()
+            .init_resource::<crate::resources::ShowTimingLines>()
+            .init_resource::<crate::resources::LaneDisplayState>()
+            .init_resource::<crate::resources::DrumAudioSettings>()
+            .init_resource::<dtx_audio::BgmHandle>()
+            .init_resource::<Assets<AudioInstance>>()
+            .add_plugins(super::plugin);
+        assert_eq!(
+            app.world()
+                .resource::<dtx_input::InputReadiness>()
+                .midi_gameplay,
+            dtx_input::MidiGameplay::NoDevice,
+        );
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Escape);
+
+        app.update();
+
+        assert!(matches!(
+            app.world().resource::<NextState<PauseState>>(),
+            NextState::Pending(PauseState::Paused)
+        ));
+    }
+
+    #[test]
     fn accepted_pause_click_updates_effect_and_prompt_source_in_one_update() {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
