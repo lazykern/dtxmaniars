@@ -46,6 +46,16 @@ pub struct ActiveInputIdentity {
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ProfileReloadSet;
 
+/// Requests publication of the canonical keyboard/MIDI registries after a
+/// successful editor transaction. Multiple requests in one frame are
+/// deliberately coalesced into one filesystem reload.
+#[derive(Message, Debug, Clone, Copy, Default)]
+pub struct CommittedInputProfilesChanged;
+
+fn committed_reload_requested(request_count: usize) -> bool {
+    request_count != 0
+}
+
 /// Live, editable bindings — the Bindings tab mutates this; the resolver +
 /// disk follow. Seeded from bindings.toml on Performance enter.
 #[derive(Resource, Debug, Clone, Default)]
@@ -381,6 +391,22 @@ pub fn reload_profiles(
     );
 }
 
+/// Reload committed input state after one or more successful registry writes.
+/// Failed transactions never send this message; an idle frame does no I/O.
+pub fn reload_profiles_on_commit(
+    mut requests: MessageReader<CommittedInputProfilesChanged>,
+    profiles: ResMut<ActiveInputProfiles>,
+    resolver: ResMut<BindResolver>,
+    live: ResMut<LiveBindings>,
+    identity: ResMut<ActiveInputIdentity>,
+    connected: ResMut<MidiConnected>,
+) {
+    if !committed_reload_requested(requests.read().count()) {
+        return;
+    }
+    reload_profiles(profiles, resolver, live, identity, connected);
+}
+
 struct ReloadTargets<'a> {
     profiles: &'a mut ActiveInputProfiles,
     resolver: &'a mut BindResolver,
@@ -447,6 +473,13 @@ pub fn apply_live_bindings(live: Res<LiveBindings>, mut resolver: ResMut<BindRes
 mod tests {
     use super::*;
     use dtx_core::EChannel;
+
+    #[test]
+    fn committed_reload_requests_are_coalesced_and_idle_frames_do_nothing() {
+        assert!(!committed_reload_requested(0));
+        assert!(committed_reload_requested(1));
+        assert!(committed_reload_requested(3));
+    }
 
     fn identity_registry_dir(name: &str) -> PathBuf {
         std::env::temp_dir()

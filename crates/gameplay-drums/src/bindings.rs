@@ -9,8 +9,9 @@ use dtx_input::readiness::refresh_input_readiness;
 
 pub use dtx_input::resolver::{
     active_keyboard_profile, active_midi_profile, apply_live_bindings, compose_bindings,
-    keyboard_registry_path, midi_registry_path, reload_profiles, ActiveInputIdentity,
-    ActiveInputProfiles, BindResolver, LiveBindings, ProfileReloadSet,
+    keyboard_registry_path, midi_registry_path, reload_profiles, reload_profiles_on_commit,
+    ActiveInputIdentity, ActiveInputProfiles, BindResolver, CommittedInputProfilesChanged,
+    LiveBindings, ProfileReloadSet,
 };
 
 pub(super) fn plugin(app: &mut App) {
@@ -20,6 +21,7 @@ pub(super) fn plugin(app: &mut App) {
         .init_resource::<ActiveInputIdentity>()
         .init_resource::<dtx_input::InputReadiness>()
         .init_resource::<dtx_input::MidiConnected>()
+        .add_message::<CommittedInputProfilesChanged>()
         // Seeded at boot too: pads navigate menus before any Performance enter.
         .add_systems(Startup, reload_profiles.in_set(ProfileReloadSet))
         .add_systems(Startup, refresh_input_readiness.after(ProfileReloadSet))
@@ -30,10 +32,19 @@ pub(super) fn plugin(app: &mut App) {
                 refresh_input_readiness.after(ProfileReloadSet),
             ),
         )
-        .add_systems(Update, refresh_input_readiness)
+        .configure_sets(
+            Update,
+            (
+                ProfileReloadSet.after(crate::editor::CommittedInputWriteSet),
+                crate::editor::CommittedDraftRestoreSet.after(ProfileReloadSet),
+            ),
+        )
+        .add_systems(Update, reload_profiles_on_commit.in_set(ProfileReloadSet))
+        .add_systems(Update, refresh_input_readiness.after(ProfileReloadSet))
         .add_systems(
             Update,
             apply_live_bindings
+                .after(crate::editor::CommittedDraftRestoreSet)
                 .run_if(resource_changed::<LiveBindings>)
                 .run_if(in_state(game_shell::AppState::Performance)),
         );
@@ -46,6 +57,49 @@ mod tests {
 
     #[derive(Resource, Default)]
     struct ReadinessChangeCount(usize);
+
+    #[derive(Resource, Default)]
+    struct CommitReloadProbe {
+        reloads: usize,
+        pump_port: Option<String>,
+    }
+
+    fn emit_three_commits(
+        mut commits: MessageWriter<CommittedInputProfilesChanged>,
+        mut emitted: Local<bool>,
+    ) {
+        if *emitted {
+            return;
+        }
+        for _ in 0..3 {
+            commits.write_default();
+        }
+        *emitted = true;
+    }
+
+    fn stub_committed_reload(
+        mut commits: MessageReader<CommittedInputProfilesChanged>,
+        mut profiles: ResMut<ActiveInputProfiles>,
+        mut identity: ResMut<ActiveInputIdentity>,
+        mut probe: ResMut<CommitReloadProbe>,
+    ) {
+        if commits.read().count() == 0 {
+            return;
+        }
+        probe.reloads += 1;
+        profiles.midi = dtx_input::profiles::MidiProfile {
+            port: Some("committed-kit".to_owned()),
+            ..Default::default()
+        };
+        identity.configured_midi_port = Some("committed-kit".to_owned());
+    }
+
+    fn observe_pump_authority(
+        profiles: Res<ActiveInputProfiles>,
+        mut probe: ResMut<CommitReloadProbe>,
+    ) {
+        probe.pump_port = profiles.midi.port.clone();
+    }
 
     fn count_readiness_changes(mut count: ResMut<ReadinessChangeCount>) {
         count.0 += 1;
@@ -246,5 +300,48 @@ mod tests {
             app.world().resource::<InputReadiness>().midi_gameplay,
             MidiGameplay::Ready,
         );
+    }
+
+    #[test]
+    fn successful_commit_reloads_once_before_readiness_and_pump_authority() {
+        let mut app = App::new();
+        app.add_message::<CommittedInputProfilesChanged>()
+            .init_resource::<ActiveInputProfiles>()
+            .init_resource::<ActiveInputIdentity>()
+            .init_resource::<InputReadiness>()
+            .init_resource::<CommitReloadProbe>()
+            .configure_sets(
+                Update,
+                ProfileReloadSet.after(crate::editor::CommittedInputWriteSet),
+            )
+            .add_systems(
+                Update,
+                emit_three_commits.in_set(crate::editor::CommittedInputWriteSet),
+            )
+            .add_systems(Update, stub_committed_reload.in_set(ProfileReloadSet))
+            .add_systems(
+                Update,
+                (refresh_input_readiness, observe_pump_authority).after(ProfileReloadSet),
+            );
+
+        app.update();
+
+        let probe = app.world().resource::<CommitReloadProbe>();
+        assert_eq!(probe.reloads, 1, "three writes coalesce into one reload");
+        assert_eq!(probe.pump_port.as_deref(), Some("committed-kit"));
+        assert_eq!(
+            app.world()
+                .resource::<ActiveInputIdentity>()
+                .configured_midi_port
+                .as_deref(),
+            Some("committed-kit"),
+        );
+        assert_eq!(
+            app.world().resource::<InputReadiness>().midi_gameplay,
+            MidiGameplay::DeviceUnavailable,
+        );
+
+        app.update();
+        assert_eq!(app.world().resource::<CommitReloadProbe>().reloads, 1);
     }
 }

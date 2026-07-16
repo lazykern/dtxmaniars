@@ -115,6 +115,16 @@ pub struct EditorPickSet;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EditorGestureSet;
 
+/// Update-schedule boundary for editor systems that may persist canonical
+/// keyboard or MIDI profile state.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct CommittedInputWriteSet;
+
+/// Restores editor preview bindings after the committed runtime reload so a
+/// successful save of one profile cannot discard an unrelated dirty draft.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct CommittedDraftRestoreSet;
+
 pub fn plugin(app: &mut App) {
     app.add_message::<EditorCloseRequest>()
         .init_resource::<EditorOpen>()
@@ -133,6 +143,14 @@ pub fn plugin(app: &mut App) {
             Update,
             (sync_drafts_to_session, resolve_pending_close)
                 .chain()
+                .in_set(CommittedInputWriteSet)
+                .run_if(in_state(AppState::Performance)),
+        )
+        .add_systems(
+            Update,
+            restore_live_drafts_after_commit
+                .in_set(CommittedDraftRestoreSet)
+                .run_if(editor_open)
                 .run_if(in_state(AppState::Performance)),
         )
         .add_systems(
@@ -321,6 +339,39 @@ pub(super) fn commit_registry_actions<T: Clone + PartialEq>(
     }
     save(&registry).map_err(|error| error.to_string())?;
     Ok(registry)
+}
+
+pub(super) fn should_publish_input_commit(
+    kind: profile_state::ProfileKind,
+    succeeded: bool,
+) -> bool {
+    succeeded
+        && matches!(
+            kind,
+            profile_state::ProfileKind::Keyboard | profile_state::ProfileKind::Midi
+        )
+}
+
+pub(super) fn publish_input_commit(
+    kind: profile_state::ProfileKind,
+    commits: &mut MessageWriter<dtx_input::CommittedInputProfilesChanged>,
+) {
+    if should_publish_input_commit(kind, true) {
+        commits.write_default();
+    }
+}
+
+fn restore_live_drafts_after_commit(
+    mut commits: MessageReader<dtx_input::CommittedInputProfilesChanged>,
+    session: Res<profile_state::CustomizeSession>,
+    mut live: ResMut<crate::bindings::LiveBindings>,
+    mut rev: ResMut<bindings_panel::BindingsRev>,
+) {
+    if commits.read().count() == 0 {
+        return;
+    }
+    live.0 = crate::bindings::compose_bindings(&session.0.keyboard.value, &session.0.midi.value);
+    rev.0 = rev.0.wrapping_add(1);
 }
 
 pub(super) fn load_keyboard_startup() -> dtx_input::profiles::RegistryStartup<
@@ -581,6 +632,7 @@ fn resolve_pending_close(
     mut accessibility_policy: ResMut<dtx_ui::AccessibilityPolicy>,
     time: Res<Time>,
     mut save_error: ResMut<footer::EditorSaveError>,
+    mut input_commits: MessageWriter<dtx_input::CommittedInputProfilesChanged>,
 ) {
     // Skip the frame the guard was armed (or updated): the Esc/Enter press
     // that raised it must not immediately resolve it.
@@ -620,6 +672,9 @@ fn resolve_pending_close(
                 };
                 if let Err(error) = &result {
                     save_error.set(time.elapsed_secs_f64(), format!("save failed: {error}"));
+                }
+                if should_publish_input_commit(*kind, result.is_ok()) {
+                    input_commits.write_default();
                 }
                 (*kind, result.is_ok())
             })
@@ -834,7 +889,7 @@ mod tests {
         let name =
             dtx_persistence::validate_profile_name("Desk", [cfg::KEYBOARD_DEFAULT_NAME], [], None)
                 .expect("valid name");
-        let err = commit_registry_actions(
+        let result = commit_registry_actions(
             cfg::RegistryStartup::Ready(cfg::keyboard_registry()),
             &cfg::keyboard_builtins(),
             vec![cfg::RegistryAction::SaveAs {
@@ -846,8 +901,12 @@ mod tests {
                     path: "disk".into(),
                 })
             },
-        )
-        .expect_err("save failure propagates");
+        );
+        assert!(
+            !should_publish_input_commit(profile_state::ProfileKind::Keyboard, result.is_ok()),
+            "a failed save must not publish a committed-profile change"
+        );
+        let err = result.expect_err("save failure propagates");
         assert!(
             err.contains("disk") || err.contains("confirmation"),
             "{err}"
@@ -1060,5 +1119,43 @@ mod tests {
         assert!(!should_persist_close(true, true, &mut was_open));
         assert!(!should_persist_close(false, false, &mut was_open));
         assert!(!should_persist_close(false, true, &mut was_open));
+    }
+
+    #[test]
+    fn only_successful_input_profile_transactions_request_runtime_publication() {
+        use profile_state::ProfileKind;
+
+        assert!(should_publish_input_commit(ProfileKind::Keyboard, true));
+        assert!(should_publish_input_commit(ProfileKind::Midi, true));
+        assert!(!should_publish_input_commit(ProfileKind::Lanes, true));
+        assert!(!should_publish_input_commit(ProfileKind::Settings, true));
+        assert!(!should_publish_input_commit(ProfileKind::Midi, false));
+    }
+
+    #[test]
+    fn committed_reload_restores_unrelated_unsaved_editor_draft() {
+        let mut app = App::new();
+        let mut session = profile_state::ProfileSession::default();
+        session.midi.value.port = Some("unsaved-draft-port".to_owned());
+        app.add_message::<dtx_input::CommittedInputProfilesChanged>()
+            .insert_resource(profile_state::CustomizeSession(session))
+            .init_resource::<crate::bindings::LiveBindings>()
+            .init_resource::<bindings_panel::BindingsRev>()
+            .insert_resource(EditorOpen(true))
+            .add_systems(Update, restore_live_drafts_after_commit);
+
+        app.world_mut()
+            .write_message(dtx_input::CommittedInputProfilesChanged);
+        app.update();
+
+        assert_eq!(
+            app.world()
+                .resource::<crate::bindings::LiveBindings>()
+                .0
+                .midi
+                .port
+                .as_deref(),
+            Some("unsaved-draft-port"),
+        );
     }
 }
