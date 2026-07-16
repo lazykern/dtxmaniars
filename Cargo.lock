@@ -2810,6 +2810,8 @@ dependencies = [
  "chrono",
  "dtx-audio",
  "dtx-config",
+ "dtx-core",
+ "dtx-input",
 ]
 
 [[package]]
