@@ -3,6 +3,8 @@
 use bevy::prelude::*;
 use game_shell::{despawn_stage, AppState};
 
+pub mod model;
+pub mod pages;
 pub mod state;
 
 /// Marker for entities owned by the Settings screen lifecycle.
@@ -16,6 +18,7 @@ pub struct GameSettingsPlugin;
 impl Plugin for GameSettingsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<state::SettingsState>()
+            .init_resource::<model::SettingsDeepLink>()
             .add_systems(OnEnter(AppState::Settings), state::enter_settings)
             .add_systems(OnExit(AppState::Settings), despawn_stage::<SettingsEntity>);
     }
@@ -37,6 +40,10 @@ mod tests {
         app.update();
 
         assert!(app.world().get_resource::<state::SettingsState>().is_some());
+        assert!(app
+            .world()
+            .get_resource::<model::SettingsDeepLink>()
+            .is_some());
         assert!(app.world().get_resource::<dtx_library::SongDb>().is_none());
         assert!(app
             .world()
