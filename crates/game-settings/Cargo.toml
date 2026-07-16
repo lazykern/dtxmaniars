@@ -1,0 +1,20 @@
+[package]
+name = "game-settings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Chart-independent application Settings shell."
+
+[lints]
+workspace = true
+
+[dependencies]
+bevy = { workspace = true, features = ["bevy_state", "ui_api", "bevy_picking", "ui_picking"] }
+dtx-core = { workspace = true }
+dtx-config = { workspace = true }
+dtx-input = { workspace = true }
+dtx-library = { workspace = true }
+dtx-ui = { workspace = true }
+game-shell = { workspace = true }

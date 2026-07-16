@@ -35,6 +35,7 @@ dtx-scoring = { workspace = true }
 dtx-timing = { workspace = true }
 dtx-ui = { workspace = true }
 game-shell = { workspace = true }
+game-settings = { workspace = true }
 game-menu = { workspace = true }
 game-results = { workspace = true }
 gameplay-drums = { workspace = true }

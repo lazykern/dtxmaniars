@@ -2831,6 +2831,7 @@ dependencies = [
  "dtx-ui",
  "game-menu",
  "game-results",
+ "game-settings",
  "game-shell",
  "gameplay-drums",
  "icu_provider",
@@ -3194,6 +3195,19 @@ dependencies = [
  "game-shell",
  "gameplay-drums",
  "serde",
+]
+
+[[package]]
+name = "game-settings"
+version = "0.0.0"
+dependencies = [
+ "bevy",
+ "dtx-config",
+ "dtx-core",
+ "dtx-input",
+ "dtx-library",
+ "dtx-ui",
+ "game-shell",
 ]
 
 [[package]]
