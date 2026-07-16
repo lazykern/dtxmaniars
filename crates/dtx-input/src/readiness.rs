@@ -305,14 +305,20 @@ mod tests {
     #[test]
     fn midi_gameplay_classification_has_the_required_precedence() {
         let keyboard = KeyboardProfile::default();
-        let mut no_configured_device = MidiProfile::default();
-        no_configured_device.port = None;
+        let no_configured_device = MidiProfile {
+            port: None,
+            ..Default::default()
+        };
 
-        let mut empty_configured_device = MidiProfile::default();
-        empty_configured_device.port = Some(String::new());
+        let empty_configured_device = MidiProfile {
+            port: Some(String::new()),
+            ..Default::default()
+        };
 
-        let mut unavailable_device = MidiProfile::default();
-        unavailable_device.port = Some("TD-17".into());
+        let unavailable_device = MidiProfile {
+            port: Some("TD-17".into()),
+            ..Default::default()
+        };
 
         let mut no_profile_lanes = unavailable_device.clone();
         no_profile_lanes.map.clear();
@@ -351,8 +357,10 @@ mod tests {
     #[test]
     fn throne_reports_all_seven_missing_verbs_in_stable_order() {
         let keyboard = KeyboardProfile::default();
-        let mut midi = MidiProfile::default();
-        midi.port = Some("TD-17".into());
+        let mut midi = MidiProfile {
+            port: Some("TD-17".into()),
+            ..Default::default()
+        };
         midi.system.clear();
 
         let readiness = assess_input_readiness(&keyboard, &midi, Some("TD-17"));
@@ -368,8 +376,10 @@ mod tests {
     #[test]
     fn connected_complete_throne_is_ready() {
         let keyboard = KeyboardProfile::default();
-        let mut midi = MidiProfile::default();
-        midi.port = Some("TD-17".into());
+        let mut midi = MidiProfile {
+            port: Some("TD-17".into()),
+            ..Default::default()
+        };
         midi.system.clear();
         for (index, verb) in THRONE_VERBS.into_iter().enumerate() {
             midi.system.insert(verb, vec![70 + index as u8]);
@@ -384,8 +394,10 @@ mod tests {
     #[test]
     fn lane_sharing_counts_as_assigned_for_menu_verbs() {
         let keyboard = KeyboardProfile::default();
-        let mut midi = MidiProfile::default();
-        midi.port = Some("TD-17".into());
+        let mut midi = MidiProfile {
+            port: Some("TD-17".into()),
+            ..Default::default()
+        };
         midi.system.clear();
         let lane_note = midi.map[&EChannel::Snare][0];
         for verb in THRONE_VERBS {
@@ -406,8 +418,10 @@ mod tests {
     #[test]
     fn lane_owned_open_system_menu_note_remains_missing() {
         let keyboard = KeyboardProfile::default();
-        let mut midi = MidiProfile::default();
-        midi.port = Some("TD-17".into());
+        let mut midi = MidiProfile {
+            port: Some("TD-17".into()),
+            ..Default::default()
+        };
         midi.system.clear();
         for (index, verb) in THRONE_VERBS.into_iter().enumerate() {
             midi.system.insert(verb, vec![70 + index as u8]);
