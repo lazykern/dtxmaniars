@@ -606,7 +606,7 @@ fn spawn_settings_block(
     tab: game_shell::CustomizeTab,
     draft: &super::tabs::ConfigDraft,
 ) {
-    use crate::editor::settings_data::SettingControl;
+    use dtx_config::settings::SettingKind;
     let items = crate::editor::settings_data::settings_items(tab);
     commands.entity(root).with_children(|p| {
         // Header row: tab title on the left, RESET TAB on the right.
@@ -658,9 +658,10 @@ fn spawn_settings_block(
 
         let mut prev_group = "";
         for (i, item) in items.iter().enumerate() {
-            if item.group != prev_group && !item.group.is_empty() {
+            let group = crate::editor::settings_data::legacy_section(item.id);
+            if group != prev_group && !group.is_empty() {
                 p.spawn((
-                    Text::new(item.group),
+                    Text::new(group),
                     dtx_ui::theme::Theme::font(10.0),
                     dtx_ui::SemanticText(dtx_ui::TypographyRole::Hint),
                     TextColor(t.text_secondary),
@@ -670,13 +671,13 @@ fn spawn_settings_block(
                     },
                 ));
             }
-            prev_group = item.group;
+            prev_group = group;
 
             let modified = (item.value)(&draft.0) != (item.value)(&dtx_config::Config::default());
 
             p.spawn((
                 SettingRow(i),
-                RowDesc(item.desc),
+                RowDesc(item.description),
                 Interaction::default(),
                 Outline::new(Val::Px(0.0), Val::Px(2.0), Color::NONE),
                 Node {
@@ -718,8 +719,8 @@ fn spawn_settings_block(
                     column_gap: Val::Px(4.0),
                     ..default()
                 })
-                .with_children(|c| match item.control {
-                    SettingControl::Slider { min, max, .. } => {
+                .with_children(|c| match item.kind {
+                    SettingKind::Slider { min, max, .. } => {
                         let e =
                             controls::spawn_slider(c, t, Slider { min, max }, (item.raw)(&draft.0));
                         c.commands_mut().entity(e).insert(SettingSlider(i));
@@ -739,7 +740,9 @@ fn spawn_settings_block(
                             },
                         ));
                     }
-                    SettingControl::Stepper => {
+                    SettingKind::Toggle
+                    | SettingKind::Choice { .. }
+                    | SettingKind::Stepper { .. } => {
                         c.spawn((
                             SettingAdjust { index: i, dir: -1 },
                             Button,
@@ -1181,7 +1184,7 @@ fn apply_settings_sliders(
     sliders: Query<(&SettingSlider, &ControlValue), Changed<ControlValue>>,
     mut draft: ResMut<super::tabs::ConfigDraft>,
 ) {
-    use crate::editor::settings_data::SettingControl;
+    use dtx_config::settings::SettingKind;
     if !active.0.is_settings() {
         return;
     }
@@ -1190,11 +1193,11 @@ fn apply_settings_sliders(
         let Some(item) = items.get(slider.0) else {
             continue;
         };
-        if let SettingControl::Slider { min, max, step } = item.control {
+        if let SettingKind::Slider { min, max, step, .. } = item.kind {
             let snapped = (((value.0 - min) / step).round() * step + min).clamp(min, max);
             let cur = (item.raw)(&draft.0);
             if (snapped - cur).abs() > step * 0.5 {
-                (item.set)(&mut draft.0, snapped);
+                (item.set_raw)(&mut draft.0, snapped);
             }
         }
     }
@@ -1248,7 +1251,7 @@ fn refresh_settings_values(
     mut texts: Query<(&SettingValueText, &mut Text)>,
     mut sliders: Query<(&SettingSlider, &mut ControlValue)>,
 ) {
-    use crate::editor::settings_data::SettingControl;
+    use dtx_config::settings::SettingKind;
     if !draft.is_changed() || !active.0.is_settings() {
         return;
     }
@@ -1265,7 +1268,7 @@ fn refresh_settings_values(
     // by a half-step threshold so an active drag isn't yanked back mid-motion.
     for (slider, mut value) in &mut sliders {
         if let Some(item) = items.get(slider.0) {
-            if let SettingControl::Slider { step, .. } = item.control {
+            if let SettingKind::Slider { step, .. } = item.kind {
                 let want = (item.raw)(&draft.0);
                 if (value.0 - want).abs() > step * 0.5 {
                     value.0 = want;
