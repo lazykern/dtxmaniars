@@ -1,7 +1,7 @@
 # Unified input and Settings program — PR3 through PR8
 
 Date: 2026-07-16
-Status: Design discussion approved; written-spec review pending
+Status: Approved by user
 Scope: Serialized completion of the input, prompt, readiness, Settings, and
 legacy-navigation program after PR1 and PR2 landed.
 
