@@ -31,6 +31,7 @@ dtx-persistence = { path = "crates/dtx-persistence" }
 gameplay-drums = { path = "crates/gameplay-drums" }
 gameplay-guitar = { path = "crates/gameplay-guitar" }
 game-shell = { path = "crates/game-shell" }
+game-settings = { path = "crates/game-settings" }
 game-menu = { path = "crates/game-menu" }
 game-results = { path = "crates/game-results" }
 dev-tools = { path = "crates/dev-tools" }

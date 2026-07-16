@@ -6,8 +6,8 @@ transition director.
 
 ## Current contract
 
-- `AppState` models Startup, Title, Config, SongSelect, SongLoading,
-  Performance, Result, and End.
+- `AppState` models Startup, Title, chart-independent Settings, SongSelect,
+  SongLoading, Performance, StageClear, StageFailed, Result, and End.
 - `PauseState` is orthogonal to `AppState`; gameplay owns pause mechanics.
 - `TransitionRequest` is the only stage-to-stage request path. The director
   owns `NextState<AppState>`, serializes requests, fades out, switches state,

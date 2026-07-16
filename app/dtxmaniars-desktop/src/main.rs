@@ -12,6 +12,7 @@ use dtx_timing as dtx_timing_plugin;
 use dtx_ui::REF_HEIGHT;
 use game_menu::GameMenuPlugin;
 use game_results::GameResultsPlugin;
+use game_settings::GameSettingsPlugin;
 use game_shell::{
     AppState, EGameMode, GameShellPlugin, PromptSourcePreference, ScoreStoreResource,
 };
@@ -75,6 +76,7 @@ fn main() {
     .add_plugins(dtx_timing_plugin::plugin)
     .add_plugins(dtx_audio::plugin)
     .add_plugins(GameShellPlugin)
+    .add_plugins(GameSettingsPlugin)
     .add_plugins(DtxAssetsPlugin)
     .add_plugins(SongDbPlugin)
     .add_plugins(GameMenuPlugin)

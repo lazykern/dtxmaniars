@@ -1,4 +1,4 @@
-//! AppState + EGameMode — mirrors DTXManiaNX's CStage.EStage + EGameMode.
+//! AppState + EGameMode — combines DTXManiaNX stages with product-owned states.
 //!
 //! References:
 //! - `references/DTXmaniaNX/DTXMania/Stage/CStage.cs` — EStage enum (8 values)
@@ -6,7 +6,7 @@
 
 use bevy::prelude::*;
 
-/// Top-level game state. One variant per DTXManiaNX stage.
+/// Top-level game state. Legacy stages are augmented by product-owned screens.
 #[derive(States, Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum AppState {
     /// CStageStartup — initial boot + splash. Default.
@@ -14,6 +14,8 @@ pub enum AppState {
     Startup,
     /// CStageTitle — title screen, "Press ENTER to start".
     Title,
+    /// Chart-independent application settings.
+    Settings,
     /// CStageSongSelectionNew — BocuD's new song select.
     SongSelect,
     /// CStageSongLoading — chart + BGM preview load.

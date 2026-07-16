@@ -1,0 +1,71 @@
+//! Chart-independent application Settings composition.
+
+use bevy::prelude::*;
+use game_shell::{despawn_stage, AppState};
+
+pub mod state;
+
+/// Marker for entities owned by the Settings screen lifecycle.
+#[derive(Component)]
+pub struct SettingsEntity;
+
+/// Registers the Settings state lifecycle without requiring chart or device
+/// resources.
+pub struct GameSettingsPlugin;
+
+impl Plugin for GameSettingsPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<state::SettingsState>()
+            .add_systems(OnEnter(AppState::Settings), state::enter_settings)
+            .add_systems(OnExit(AppState::Settings), despawn_stage::<SettingsEntity>);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::prelude::*;
+
+    use super::*;
+
+    #[test]
+    fn plugin_builds_without_songdb_or_midi() {
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .insert_state(game_shell::AppState::Settings)
+            .add_plugins(GameSettingsPlugin);
+
+        app.update();
+
+        assert!(app.world().get_resource::<state::SettingsState>().is_some());
+        assert!(app.world().get_resource::<dtx_library::SongDb>().is_none());
+        assert!(app
+            .world()
+            .get_resource::<dtx_input::MidiConnected>()
+            .is_none());
+        assert!(app
+            .world()
+            .get_resource::<dtx_input::ActiveInputProfiles>()
+            .is_none());
+        assert!(app
+            .world()
+            .get_resource::<dtx_input::InputReadiness>()
+            .is_none());
+    }
+
+    #[test]
+    fn settings_entities_are_removed_on_exit() {
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .insert_state(game_shell::AppState::Settings)
+            .add_plugins(GameSettingsPlugin);
+        app.update();
+        let entity = app.world_mut().spawn(SettingsEntity).id();
+
+        app.world_mut()
+            .resource_mut::<NextState<game_shell::AppState>>()
+            .set(game_shell::AppState::Title);
+        app.update();
+
+        assert!(app.world().get_entity(entity).is_err());
+    }
+}
