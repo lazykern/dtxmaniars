@@ -1,4 +1,5 @@
 use bevy::prelude::Resource;
+use dtx_core::EChannel;
 
 use crate::{
     effective_midi_sources,
@@ -54,6 +55,166 @@ pub const THRONE_VERBS: [SystemVerb; 7] = [
     SystemVerb::Back,
     SystemVerb::OpenSystemMenu,
 ];
+
+/// One required throne verb and its configured MIDI-note status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThroneRequirement {
+    /// Required throne-navigation verb.
+    pub verb: SystemVerb,
+    /// Configured MIDI notes for the verb.
+    pub sources: Vec<u8>,
+    /// Whether the binding is usable.
+    pub status: RequirementStatus,
+}
+
+/// Usability of one throne requirement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequirementStatus {
+    /// At least one configured source is usable.
+    Ready,
+    /// The verb has no configured source.
+    Missing,
+    /// A live-system source collides with the listed owners.
+    Conflict {
+        /// Owners preventing the source from being used.
+        owners: Vec<BindingOwner>,
+    },
+}
+
+/// A lane or system verb owning a MIDI note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BindingOwner {
+    /// Gameplay lane owner.
+    Lane(EChannel),
+    /// System-verb owner.
+    System(SystemVerb),
+}
+
+/// Result of striking a note during a guided throne test.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GuidedHitOutcome {
+    /// The selected requirement owns the struck note.
+    Expected {
+        /// Requirement satisfied by the note.
+        verb: SystemVerb,
+    },
+    /// The note is bound, but not to the selected requirement.
+    OtherOwners {
+        /// Deduplicated lane and system owners.
+        owners: Vec<BindingOwner>,
+    },
+    /// The note has no lane or system owner.
+    Unbound,
+}
+
+/// Error returned when a guided throne rebind is not permitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ThroneBindError {
+    /// A gameplay lane owns the requested live-system note.
+    #[error("{0:?} owns this note")]
+    LaneOwned(EChannel),
+    /// The requested verb is not one of the throne requirements.
+    #[error("{0:?} is not a throne requirement")]
+    NotRequired(SystemVerb),
+}
+
+/// Report every throne requirement in stable [`THRONE_VERBS`] order.
+pub fn throne_requirements(profile: &MidiProfile) -> Vec<ThroneRequirement> {
+    THRONE_VERBS
+        .into_iter()
+        .map(|verb| {
+            let sources = profile.system.get(&verb).cloned().unwrap_or_default();
+            let status = if sources.is_empty() {
+                RequirementStatus::Missing
+            } else if verb.allows_lane_sharing() {
+                RequirementStatus::Ready
+            } else {
+                let mut owners = Vec::new();
+                let mut has_usable_source = false;
+                for note in &sources {
+                    if let Some(owner) = profile.note_owner(*note) {
+                        let owner = BindingOwner::Lane(owner);
+                        if !owners.contains(&owner) {
+                            owners.push(owner);
+                        }
+                    } else {
+                        has_usable_source = true;
+                    }
+                }
+                if has_usable_source {
+                    RequirementStatus::Ready
+                } else {
+                    RequirementStatus::Conflict { owners }
+                }
+            };
+            ThroneRequirement {
+                verb,
+                sources,
+                status,
+            }
+        })
+        .collect()
+}
+
+/// Classify one struck note against the selected throne requirement.
+pub fn test_throne_note(profile: &MidiProfile, expected: SystemVerb, note: u8) -> GuidedHitOutcome {
+    let expected_owns_note = profile
+        .system
+        .get(&expected)
+        .is_some_and(|notes| notes.contains(&note));
+    let expected_is_usable = expected.allows_lane_sharing() || profile.note_owner(note).is_none();
+    if expected_owns_note && expected_is_usable {
+        return GuidedHitOutcome::Expected { verb: expected };
+    }
+
+    let mut owners = Vec::new();
+    if let Some(owner) = profile.note_owner(note) {
+        owners.push(BindingOwner::Lane(owner));
+    }
+    for verb in crate::SYSTEM_VERBS {
+        if profile
+            .system
+            .get(&verb)
+            .is_some_and(|notes| notes.contains(&note))
+        {
+            let owner = BindingOwner::System(verb);
+            if !owners.contains(&owner) {
+                owners.push(owner);
+            }
+        }
+    }
+
+    if owners.is_empty() {
+        GuidedHitOutcome::Unbound
+    } else {
+        GuidedHitOutcome::OtherOwners { owners }
+    }
+}
+
+/// Remove only the selected throne verb's configured entry.
+pub fn clear_throne_binding(profile: &mut MidiProfile, verb: SystemVerb) {
+    profile.system.remove(&verb);
+}
+
+/// Replace one throne verb's binding with a validated MIDI note.
+pub fn rebind_throne_note(
+    profile: &mut MidiProfile,
+    verb: SystemVerb,
+    note: u8,
+) -> Result<(), ThroneBindError> {
+    if !THRONE_VERBS.contains(&verb) {
+        return Err(ThroneBindError::NotRequired(verb));
+    }
+    if !verb.allows_lane_sharing() {
+        if let Some(owner) = profile.note_owner(note) {
+            return Err(ThroneBindError::LaneOwned(owner));
+        }
+    }
+
+    profile.system.remove(&verb);
+    profile.bind_system_note(verb, note);
+    Ok(())
+}
 
 /// Assess independent input capabilities without mutating profiles or gating play.
 pub fn assess_input_readiness(
@@ -233,6 +394,184 @@ mod tests {
             assess_input_readiness(&keyboard, &midi, Some("TD-17")).throne,
             ThroneStatus::Incomplete {
                 missing: vec![SystemVerb::OpenSystemMenu],
+            },
+        );
+    }
+
+    #[test]
+    fn guided_report_names_lane_conflict_for_open_system_menu() {
+        let mut midi = MidiProfile::default();
+        midi.system.insert(SystemVerb::OpenSystemMenu, vec![38]);
+
+        let row = throne_requirements(&midi)
+            .into_iter()
+            .find(|row| row.verb == SystemVerb::OpenSystemMenu)
+            .expect("required row");
+
+        assert_eq!(
+            row.status,
+            RequirementStatus::Conflict {
+                owners: vec![BindingOwner::Lane(EChannel::Snare)],
+            },
+        );
+    }
+
+    #[test]
+    fn live_system_requirement_is_ready_when_any_source_is_lane_free() {
+        let mut midi = MidiProfile::default();
+        midi.system.insert(SystemVerb::OpenSystemMenu, vec![38, 70]);
+
+        let row = throne_requirements(&midi)
+            .into_iter()
+            .find(|row| row.verb == SystemVerb::OpenSystemMenu)
+            .expect("required row");
+
+        assert_eq!(row.status, RequirementStatus::Ready);
+    }
+
+    #[test]
+    fn clear_then_rebind_changes_only_the_requested_verb() {
+        let mut midi = MidiProfile::default();
+        let back_before = midi.system.get(&SystemVerb::Back).cloned();
+
+        clear_throne_binding(&mut midi, SystemVerb::Confirm);
+        rebind_throne_note(&mut midi, SystemVerb::Confirm, 44).expect("menu note may bind");
+
+        assert_eq!(midi.system[&SystemVerb::Confirm], vec![44]);
+        assert_eq!(midi.system.get(&SystemVerb::Back).cloned(), back_before);
+    }
+
+    #[test]
+    fn live_system_rebind_refuses_lane_owned_note() {
+        let mut midi = MidiProfile::default();
+
+        assert_eq!(
+            rebind_throne_note(&mut midi, SystemVerb::OpenSystemMenu, 38),
+            Err(ThroneBindError::LaneOwned(EChannel::Snare)),
+        );
+    }
+
+    #[test]
+    fn throne_note_test_distinguishes_expected_other_owners_and_unbound() {
+        let mut midi = MidiProfile::default();
+        midi.system.insert(SystemVerb::Confirm, vec![70]);
+        midi.system.insert(SystemVerb::Back, vec![70]);
+
+        assert_eq!(
+            test_throne_note(&midi, SystemVerb::Confirm, 70),
+            GuidedHitOutcome::Expected {
+                verb: SystemVerb::Confirm,
+            },
+        );
+        assert_eq!(
+            test_throne_note(&midi, SystemVerb::NavigateUp, 70),
+            GuidedHitOutcome::OtherOwners {
+                owners: vec![
+                    BindingOwner::System(SystemVerb::Confirm),
+                    BindingOwner::System(SystemVerb::Back),
+                ],
+            },
+        );
+        assert_eq!(
+            test_throne_note(&midi, SystemVerb::NavigateUp, 127),
+            GuidedHitOutcome::Unbound,
+        );
+    }
+
+    #[test]
+    fn expected_hit_requires_a_runtime_usable_binding() {
+        let mut midi = MidiProfile::default();
+        midi.system.clear();
+        midi.system.insert(SystemVerb::OpenSystemMenu, vec![38, 70]);
+
+        assert_eq!(
+            test_throne_note(&midi, SystemVerb::OpenSystemMenu, 38),
+            GuidedHitOutcome::OtherOwners {
+                owners: vec![
+                    BindingOwner::Lane(EChannel::Snare),
+                    BindingOwner::System(SystemVerb::OpenSystemMenu),
+                ],
+            },
+        );
+        assert_eq!(
+            test_throne_note(&midi, SystemVerb::OpenSystemMenu, 70),
+            GuidedHitOutcome::Expected {
+                verb: SystemVerb::OpenSystemMenu,
+            },
+        );
+
+        midi.system.insert(SystemVerb::Confirm, vec![38]);
+        assert_eq!(
+            test_throne_note(&midi, SystemVerb::Confirm, 38),
+            GuidedHitOutcome::Expected {
+                verb: SystemVerb::Confirm,
+            },
+        );
+    }
+
+    #[test]
+    fn rebind_rejects_a_non_throne_verb_without_mutating_it() {
+        let mut midi = MidiProfile::default();
+        midi.system.insert(SystemVerb::Pause, vec![70]);
+
+        assert_eq!(
+            rebind_throne_note(&mut midi, SystemVerb::Pause, 71),
+            Err(ThroneBindError::NotRequired(SystemVerb::Pause)),
+        );
+        assert_eq!(midi.system[&SystemVerb::Pause], vec![70]);
+    }
+
+    #[test]
+    fn throne_requirement_reports_follow_stable_verb_order() {
+        let midi = MidiProfile::default();
+
+        let verbs = throne_requirements(&midi)
+            .into_iter()
+            .map(|row| row.verb)
+            .collect::<Vec<_>>();
+
+        assert_eq!(verbs, THRONE_VERBS);
+    }
+
+    #[test]
+    fn guided_owner_reports_are_deduplicated() {
+        let mut midi = MidiProfile::default();
+        midi.map.insert(EChannel::Snare, vec![60, 60]);
+        midi.system.insert(SystemVerb::Back, vec![60, 60]);
+
+        assert_eq!(
+            test_throne_note(&midi, SystemVerb::Confirm, 60),
+            GuidedHitOutcome::OtherOwners {
+                owners: vec![
+                    BindingOwner::Lane(EChannel::Snare),
+                    BindingOwner::System(SystemVerb::Back),
+                ],
+            },
+        );
+    }
+
+    #[test]
+    fn menu_verbs_may_share_notes_and_other_system_owners_remain() {
+        let mut midi = MidiProfile::default();
+        midi.system.insert(SystemVerb::Back, vec![38]);
+
+        rebind_throne_note(&mut midi, SystemVerb::Confirm, 38)
+            .expect("menu verbs may share lane and system notes");
+
+        let confirm = throne_requirements(&midi)
+            .into_iter()
+            .find(|row| row.verb == SystemVerb::Confirm)
+            .expect("required row");
+        assert_eq!(confirm.status, RequirementStatus::Ready);
+        assert_eq!(midi.system[&SystemVerb::Back], vec![38]);
+        assert_eq!(
+            test_throne_note(&midi, SystemVerb::NavigateUp, 38),
+            GuidedHitOutcome::OtherOwners {
+                owners: vec![
+                    BindingOwner::Lane(EChannel::Snare),
+                    BindingOwner::System(SystemVerb::Confirm),
+                    BindingOwner::System(SystemVerb::Back),
+                ],
             },
         );
     }
