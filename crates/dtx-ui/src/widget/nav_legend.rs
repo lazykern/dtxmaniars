@@ -1,8 +1,7 @@
 //! Binding-aware navigation prompts.
 //!
 //! `spawn_legacy_nav_legend` exists solely for the PR8 layout-editor
-//! router/chrome migration. Task 9 renames the remaining editor calls and
-//! deletes the temporary `spawn_nav_legend` alias.
+//! router/chrome migration.
 
 use bevy::prelude::*;
 use dtx_core::EChannel;
@@ -461,15 +460,6 @@ pub fn spawn_legacy_nav_legend(
                 });
             }
         });
-}
-
-/// Temporary forwarding alias for screens awaiting prompt-bar migration.
-pub fn spawn_nav_legend(
-    parent: &mut ChildSpawnerCommands,
-    theme: &Theme,
-    items: &[LegendItem<'_>],
-) {
-    spawn_legacy_nav_legend(parent, theme, items);
 }
 
 #[cfg(test)]
