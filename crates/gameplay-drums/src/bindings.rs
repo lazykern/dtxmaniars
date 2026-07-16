@@ -55,8 +55,10 @@ mod tests {
         mut profiles: ResMut<ActiveInputProfiles>,
         mut identity: ResMut<ActiveInputIdentity>,
     ) {
-        let mut midi = dtx_input::profiles::MidiProfile::default();
-        midi.port = Some("reload-probe".to_owned());
+        let midi = dtx_input::profiles::MidiProfile {
+            port: Some("reload-probe".to_owned()),
+            ..Default::default()
+        };
         *profiles = ActiveInputProfiles {
             keyboard: dtx_input::profiles::KeyboardProfile::default(),
             midi,
@@ -70,8 +72,10 @@ mod tests {
 
     fn readiness_app() -> App {
         let mut app = App::new();
-        let mut midi = dtx_input::profiles::MidiProfile::default();
-        midi.port = Some("TD-17".to_owned());
+        let midi = dtx_input::profiles::MidiProfile {
+            port: Some("TD-17".to_owned()),
+            ..Default::default()
+        };
         app.insert_resource(ActiveInputProfiles {
             keyboard: dtx_input::profiles::KeyboardProfile::default(),
             midi,
