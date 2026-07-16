@@ -4,8 +4,11 @@ use bevy::prelude::*;
 use dtx_scoring::Rank;
 use dtx_ui::easing::EaseFunction;
 use dtx_ui::motion::EnterChoreo;
+use dtx_ui::widget::nav_legend::{
+    MouseGesture, PromptAction, PromptBarBundle, PromptSpec, PromptTrigger,
+};
 use dtx_ui::{theme::Theme, ThemeResource};
-use game_shell::despawn_stage;
+use game_shell::{despawn_stage, InputSource, MouseIntent, NavAction, SystemVerb};
 use gameplay_drums::resources::JudgmentCounts;
 
 use crate::input::ResultVerb;
@@ -211,7 +214,6 @@ pub(crate) fn spawn_result(
     mut commands: Commands,
     theme: Res<ThemeResource>,
     display: Res<ResultDisplaySnapshot>,
-    midi: Option<Res<game_shell::MidiConnected>>,
 ) {
     let Some(display) = display.0.as_ref() else {
         return;
@@ -227,8 +229,6 @@ pub(crate) fn spawn_result(
         .map(|v| format!("{v:.2}"))
         .unwrap_or_else(|| "--".into());
     let rank = crate::result_rank(&display.counts, display.max_combo, display.total_notes);
-    let midi_connected = midi.is_some_and(|m| m.0);
-
     commands
         .spawn((
             ResultEntity,
@@ -290,7 +290,7 @@ pub(crate) fn spawn_result(
                 spawn_details_panel(card, &t, &display.analysis);
                 divider(card, &t, SLOT_VERBS);
                 spawn_verb_row(card, &t, display.analysis.recommendation.is_some());
-                spawn_legends(card, &t, midi_connected);
+                spawn_legends(card);
             });
         });
 }
@@ -663,6 +663,7 @@ fn spawn_verb_row(card: &mut ChildSpawnerCommands, t: &Theme, has_recommendation
             let selected = verb == ResultVerb::default();
             let color = if selected { t.accent } else { t.text_secondary };
             row.spawn((
+                Button,
                 VerbLabel(verb),
                 reveal_text(
                     verb_text(verb, selected, has_recommendation),
@@ -675,38 +676,66 @@ fn spawn_verb_row(card: &mut ChildSpawnerCommands, t: &Theme, has_recommendation
     });
 }
 
-fn spawn_legends(card: &mut ChildSpawnerCommands, t: &Theme, midi_connected: bool) {
+pub(crate) fn result_prompt_spec() -> PromptSpec {
+    PromptSpec::new(vec![
+        PromptAction::new(
+            "Move",
+            [
+                PromptTrigger::Verb(SystemVerb::NavigateLeft),
+                PromptTrigger::Verb(SystemVerb::NavigateRight),
+                PromptTrigger::Verb(SystemVerb::NavigateUp),
+                PromptTrigger::Verb(SystemVerb::NavigateDown),
+                PromptTrigger::Verb(SystemVerb::Decrease),
+                PromptTrigger::Verb(SystemVerb::Increase),
+            ],
+        ),
+        PromptAction::new(
+            "Select",
+            [
+                PromptTrigger::Verb(SystemVerb::Confirm),
+                PromptTrigger::Key(KeyCode::Space),
+                PromptTrigger::Mouse(MouseGesture::Click),
+            ],
+        ),
+        PromptAction::new("Continue", [PromptTrigger::Verb(SystemVerb::Back)]),
+        PromptAction::new("Details", [PromptTrigger::Key(KeyCode::Tab)]),
+        PromptAction::new("Retry", [PromptTrigger::Key(KeyCode::KeyR)]),
+        PromptAction::new("Scroll", [PromptTrigger::Mouse(MouseGesture::Wheel)]),
+    ])
+}
+
+fn spawn_legends(card: &mut ChildSpawnerCommands) {
     card.spawn((
-        Node {
-            width: Val::Percent(100.0),
-            flex_direction: FlexDirection::Column,
-            align_items: AlignItems::Center,
-            row_gap: Val::Px(4.0),
-            ..default()
-        },
+        PromptBarBundle::new(result_prompt_spec()),
         EnterChoreo::slide(SLIDE_OFFSET, SLOT_LEGEND * STAGGER_MS, SLIDE_DURATION_MS),
         UiTransform::default(),
-    ))
-    .with_children(|legends| {
-        if midi_connected {
-            dtx_ui::widget::nav_legend::spawn_nav_legend(
-                legends,
-                t,
-                &[
-                    ("HH/CY", "move"),
-                    ("BD", "select"),
-                    ("SD", "continue"),
-                    ("FT", "practice"),
-                ],
-            );
+    ));
+}
+
+pub(crate) fn result_pointer_input(
+    mut cursor: ResMut<ResultVerb>,
+    rows: Query<(&Interaction, &VerbLabel), Changed<Interaction>>,
+    mut actions: MessageWriter<NavAction>,
+    mut mouse_intents: MessageWriter<MouseIntent>,
+) {
+    let mut pressed = false;
+    for (interaction, row) in &rows {
+        if matches!(*interaction, Interaction::Hovered | Interaction::Pressed) {
+            *cursor = row.0;
         }
-        legends.spawn(reveal_text(
-            "←/→ move · Enter select · Tab details · R retry · Esc continue",
-            Theme::font(12.0),
-            t.text_secondary,
-            SLOT_LEGEND,
-        ));
-    });
+        if *interaction == Interaction::Pressed {
+            pressed = true;
+            actions.write(NavAction {
+                verb: SystemVerb::Confirm,
+                source: InputSource::Mouse,
+                coarse: false,
+                repeated: false,
+            });
+        }
+    }
+    if pressed {
+        mouse_intents.write(MouseIntent);
+    }
 }
 
 /// Renders the verb cursor: selected = accent + `▸ ` prefix, others =
@@ -756,8 +785,12 @@ pub(crate) fn scroll_result(
     keys: Res<ButtonInput<KeyCode>>,
     mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
     mut surfaces: Query<&mut ScrollPosition, With<ResultScroll>>,
+    mut mouse_intents: MessageWriter<MouseIntent>,
 ) {
     let wheel_delta: f32 = wheel.read().map(|event| event.y * 48.0).sum();
+    if wheel_delta != 0.0 && !surfaces.is_empty() {
+        mouse_intents.write(MouseIntent);
+    }
     for mut scroll in &mut surfaces {
         if keys.just_pressed(KeyCode::Home) {
             scroll.0.y = 0.0;
@@ -812,6 +845,68 @@ pub(crate) fn despawn_result(commands: Commands, query: Query<Entity, With<Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dtx_ui::widget::nav_legend::{PromptSpec, PromptTrigger};
+    use game_shell::SystemVerb;
+
+    fn has_trigger(spec: &PromptSpec, trigger: PromptTrigger, text: &str) -> bool {
+        spec.actions
+            .iter()
+            .any(|action| action.text == text && action.triggers.contains(&trigger))
+    }
+
+    #[test]
+    fn results_prompt_declares_navigation_and_screen_accelerators() {
+        let spec = result_prompt_spec();
+        assert!(has_trigger(
+            &spec,
+            PromptTrigger::Verb(SystemVerb::NavigateLeft),
+            "Move"
+        ));
+        for verb in [
+            SystemVerb::NavigateRight,
+            SystemVerb::NavigateUp,
+            SystemVerb::NavigateDown,
+            SystemVerb::Decrease,
+            SystemVerb::Increase,
+        ] {
+            assert!(has_trigger(&spec, PromptTrigger::Verb(verb), "Move"));
+        }
+        assert!(has_trigger(
+            &spec,
+            PromptTrigger::Verb(SystemVerb::Confirm),
+            "Select"
+        ));
+        assert!(has_trigger(
+            &spec,
+            PromptTrigger::Verb(SystemVerb::Back),
+            "Continue"
+        ));
+        assert!(has_trigger(
+            &spec,
+            PromptTrigger::Key(KeyCode::Tab),
+            "Details"
+        ));
+        assert!(has_trigger(
+            &spec,
+            PromptTrigger::Key(KeyCode::KeyR),
+            "Retry"
+        ));
+        assert!(has_trigger(
+            &spec,
+            PromptTrigger::Key(KeyCode::Space),
+            "Select"
+        ));
+        assert!(has_trigger(
+            &spec,
+            PromptTrigger::Mouse(MouseGesture::Click),
+            "Select"
+        ));
+        assert!(has_trigger(
+            &spec,
+            PromptTrigger::Mouse(MouseGesture::Wheel),
+            "Scroll"
+        ));
+    }
 
     #[test]
     fn no_fail_status_has_persistent_non_color_badge() {
@@ -877,6 +972,117 @@ mod tests {
         // Column layout, not space padding: count is its own text node.
         assert!(texts.iter().any(|s| s == "412"));
         assert!(texts.iter().any(|s| s == "82.4%"));
+    }
+
+    #[test]
+    fn spawn_result_refreshes_a_keyboard_prompt_without_midi_connected() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .insert_resource(ThemeResource::default())
+            .insert_resource(ResultDisplaySnapshot(Some(crate::ResultDisplay::default())))
+            .add_plugins(dtx_ui::plugin);
+        app.world_mut()
+            .run_system_once(spawn_result)
+            .expect("spawn_result runs without MidiConnected");
+
+        app.update();
+
+        let texts = all_texts(app.world_mut());
+        assert!(texts.iter().any(|text| text == "Enter/Space"), "{texts:?}");
+        assert!(texts.iter().any(|text| text == "Select"), "{texts:?}");
+    }
+
+    #[test]
+    fn results_pointer_reports_pressed_but_not_hovered_action_rows() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut world = World::new();
+        world.init_resource::<ResultVerb>();
+        world.init_resource::<Messages<game_shell::NavAction>>();
+        world.init_resource::<Messages<game_shell::MouseIntent>>();
+        let row = world
+            .spawn((VerbLabel(ResultVerb::Retry), Interaction::Hovered))
+            .id();
+
+        world
+            .run_system_once(result_pointer_input)
+            .expect("result pointer system runs for hover");
+        assert_eq!(
+            world
+                .resource_mut::<Messages<game_shell::MouseIntent>>()
+                .drain()
+                .count(),
+            0,
+        );
+
+        world.entity_mut(row).insert(Interaction::Pressed);
+        world
+            .run_system_once(result_pointer_input)
+            .expect("result pointer system runs for press");
+        assert_eq!(
+            world
+                .resource_mut::<Messages<game_shell::MouseIntent>>()
+                .drain()
+                .count(),
+            1,
+        );
+        let actions = world
+            .resource_mut::<Messages<game_shell::NavAction>>()
+            .drain()
+            .collect::<Vec<_>>();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].verb, SystemVerb::Confirm);
+        assert_eq!(actions[0].source, game_shell::InputSource::Mouse);
+    }
+
+    #[test]
+    fn results_scroll_reports_nonzero_wheel_but_not_zero_wheel() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut world = World::new();
+        world.init_resource::<ButtonInput<KeyCode>>();
+        world.init_resource::<Messages<bevy::input::mouse::MouseWheel>>();
+        world.init_resource::<Messages<game_shell::MouseIntent>>();
+        world.spawn((ResultScroll, ScrollPosition::default()));
+
+        let wheel = |y| bevy::input::mouse::MouseWheel {
+            unit: bevy::input::mouse::MouseScrollUnit::Line,
+            x: 0.0,
+            y,
+            window: Entity::PLACEHOLDER,
+            phase: bevy::input::touch::TouchPhase::Moved,
+        };
+        world
+            .resource_mut::<Messages<bevy::input::mouse::MouseWheel>>()
+            .write(wheel(0.0));
+        world
+            .run_system_once(scroll_result)
+            .expect("result scroll runs for zero wheel");
+        assert_eq!(
+            world
+                .resource_mut::<Messages<game_shell::MouseIntent>>()
+                .drain()
+                .count(),
+            0,
+        );
+
+        world
+            .resource_mut::<Messages<bevy::input::mouse::MouseWheel>>()
+            .write(wheel(1.0));
+        world
+            .run_system_once(scroll_result)
+            .expect("result scroll runs for nonzero wheel");
+        assert_eq!(
+            world
+                .resource_mut::<Messages<game_shell::MouseIntent>>()
+                .drain()
+                .count(),
+            1,
+        );
     }
 
     #[test]
