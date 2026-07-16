@@ -4,6 +4,7 @@ use bevy::prelude::*;
 use game_shell::{despawn_stage, AppState};
 
 pub mod model;
+pub mod navigation;
 pub mod pages;
 pub mod state;
 
@@ -19,8 +20,15 @@ impl Plugin for GameSettingsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<state::SettingsState>()
             .init_resource::<model::SettingsDeepLink>()
+            .add_plugins(navigation::plugin)
             .add_systems(OnEnter(AppState::Settings), state::enter_settings)
-            .add_systems(OnExit(AppState::Settings), despawn_stage::<SettingsEntity>);
+            .add_systems(
+                OnExit(AppState::Settings),
+                (
+                    navigation::clear_settings_contexts,
+                    despawn_stage::<SettingsEntity>,
+                ),
+            );
     }
 }
 
@@ -35,6 +43,9 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(bevy::state::app::StatesPlugin)
             .insert_state(game_shell::AppState::Settings)
+            .init_resource::<game_shell::NavContextStack>()
+            .add_message::<game_shell::NavAction>()
+            .add_message::<game_shell::TransitionRequest>()
             .add_plugins(GameSettingsPlugin);
 
         app.update();
@@ -64,6 +75,9 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(bevy::state::app::StatesPlugin)
             .insert_state(game_shell::AppState::Settings)
+            .init_resource::<game_shell::NavContextStack>()
+            .add_message::<game_shell::NavAction>()
+            .add_message::<game_shell::TransitionRequest>()
             .add_plugins(GameSettingsPlugin);
         app.update();
         let entity = app.world_mut().spawn(SettingsEntity).id();
