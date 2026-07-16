@@ -149,7 +149,7 @@ pub fn available_ports() -> Vec<String> {
     vec![]
 }
 
-#[cfg(all(any(feature = "midi", test), target_os = "linux"))]
+#[cfg(target_os = "linux")]
 fn stable_port_name(name: &str) -> &str {
     let Some((stable, address)) = name.rsplit_once(' ') else {
         return name;
@@ -164,28 +164,47 @@ fn stable_port_name(name: &str) -> &str {
     }
 }
 
+/// Whether a committed port filter identifies an enumerated actual port name.
+///
+/// Compatibility follows the runtime connection lookup: exact names and an
+/// actual name containing the configured filter match on every platform. On
+/// Linux, ALSA's trailing numeric `client:port` address is ignored when both
+/// names otherwise have the same stable text. The actual enumerated name must
+/// still be retained for presence checks and display.
+///
+/// Two physically distinct devices that enumerate with the same matching name
+/// cannot be distinguished by this name-only contract; selection resolves to
+/// the first matching enumerated port.
+pub(crate) fn configured_port_matches(configured: &str, actual: &str) -> bool {
+    if configured.is_empty() {
+        return false;
+    }
+    if actual == configured || actual.contains(configured) {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        stable_port_name(actual) == stable_port_name(configured)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 #[cfg(any(feature = "midi", test))]
 fn matching_port_index(port_filter: Option<&str>, ports: &[String]) -> Option<usize> {
     let Some(filter) = port_filter else {
         return (!ports.is_empty()).then_some(0);
     };
-    let matched = ports
+    ports
         .iter()
-        .position(|name| name == filter)
-        .or_else(|| ports.iter().position(|name| name.contains(filter)));
-    #[cfg(target_os = "linux")]
-    {
-        matched.or_else(|| {
-            let stable_filter = stable_port_name(filter);
+        .position(|actual| actual == filter)
+        .or_else(|| {
             ports
                 .iter()
-                .position(|name| stable_port_name(name) == stable_filter)
+                .position(|actual| configured_port_matches(filter, actual))
         })
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        matched
-    }
 }
 
 /// Real MIDI input source backed by `midir`. The connection callback runs on
@@ -355,6 +374,29 @@ mod tests {
         assert!(!s.has_events());
         s.note_on(38, 90, 0);
         assert!(s.has_events());
+    }
+
+    #[test]
+    fn configured_port_match_accepts_exact_and_substring_actual_names() {
+        assert!(configured_port_matches("TD-17 MIDI", "TD-17 MIDI"));
+        assert!(configured_port_matches("TD-17", "Roland TD-17 MIDI"));
+        assert!(!configured_port_matches("TD-27", "Roland TD-17 MIDI"));
+    }
+
+    #[test]
+    fn exact_port_name_wins_over_an_earlier_substring_match() {
+        let ports = ["TD-17 MIDI".to_owned(), "TD-17".to_owned()];
+
+        assert_eq!(matching_port_index(Some("TD-17"), &ports), Some(1));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn configured_port_match_ignores_a_changed_alsa_address() {
+        assert!(configured_port_matches(
+            "MEDELI DD510:MEDELI DD510 MIDI 1 24:0",
+            "MEDELI DD510:MEDELI DD510 MIDI 1 32:0",
+        ));
     }
 
     #[cfg(target_os = "linux")]

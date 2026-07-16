@@ -114,18 +114,28 @@ mod tests {
     fn readiness_ignores_uncommitted_binding_drafts() {
         let mut app = readiness_app();
         let before = app.world().resource::<InputReadiness>().clone();
-        let keyboard = app
-            .world()
-            .resource::<ActiveInputProfiles>()
-            .keyboard
-            .clone();
-        let mut midi_draft = app.world().resource::<ActiveInputProfiles>().midi.clone();
-        midi_draft.map.clear();
+        let identity_before = app.world().resource::<ActiveInputIdentity>().clone();
+        app.init_resource::<ReadinessChangeCount>().add_systems(
+            Update,
+            count_readiness_changes
+                .run_if(resource_changed::<InputReadiness>)
+                .after(refresh_input_readiness),
+        );
+        app.update();
+        let publications_before = app.world().resource::<ReadinessChangeCount>().0;
 
-        app.world_mut().resource_mut::<LiveBindings>().0 = compose_bindings(&keyboard, &midi_draft);
+        app.world_mut().resource_mut::<LiveBindings>().0.midi.port = Some("Draft Kit".to_owned());
         app.update();
 
         assert_eq!(*app.world().resource::<InputReadiness>(), before);
+        assert_eq!(
+            *app.world().resource::<ActiveInputIdentity>(),
+            identity_before,
+        );
+        assert_eq!(
+            app.world().resource::<ReadinessChangeCount>().0,
+            publications_before,
+        );
     }
 
     #[test]
