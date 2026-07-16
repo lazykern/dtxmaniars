@@ -1,9 +1,13 @@
 use bevy::prelude::*;
 use dtx_ui::motion::EnterChoreo;
+use dtx_ui::widget::nav_legend::{
+    MouseGesture, PromptAction, PromptBarBundle, PromptSpec, PromptTrigger,
+};
 use dtx_ui::widget::stage_background::spawn_stage_background;
 use dtx_ui::{Notification, NotificationQueue, Theme, ThemeResource};
 use game_shell::{
-    AppState, NavAction, SystemVerb, TransitionRequest, despawn_stage, request_transition,
+    AppState, MouseIntent, NavAction, SystemVerb, TransitionRequest, despawn_stage,
+    request_transition,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -92,6 +96,46 @@ fn reset_home_state(mut state: ResMut<HomeState>) {
     *state = HomeState::default();
 }
 
+fn home_prompt_spec() -> PromptSpec {
+    PromptSpec::new(vec![
+        PromptAction::new(
+            "Move",
+            [
+                PromptTrigger::Verb(SystemVerb::NavigateUp),
+                PromptTrigger::Verb(SystemVerb::NavigateDown),
+            ],
+        ),
+        PromptAction::new(
+            "Select",
+            [
+                PromptTrigger::Verb(SystemVerb::Confirm),
+                PromptTrigger::Mouse(MouseGesture::Click),
+            ],
+        ),
+        PromptAction::new("Exit", [PromptTrigger::Verb(SystemVerb::Back)]),
+    ])
+}
+
+fn exit_dialog_prompt_spec() -> PromptSpec {
+    PromptSpec::new(vec![
+        PromptAction::new(
+            "Move",
+            [
+                PromptTrigger::Verb(SystemVerb::NavigateLeft),
+                PromptTrigger::Verb(SystemVerb::NavigateRight),
+            ],
+        ),
+        PromptAction::new(
+            "Select",
+            [
+                PromptTrigger::Verb(SystemVerb::Confirm),
+                PromptTrigger::Mouse(MouseGesture::Click),
+            ],
+        ),
+        PromptAction::new("Cancel", [PromptTrigger::Verb(SystemVerb::Back)]),
+    ])
+}
+
 fn spawn_home(mut commands: Commands, theme: Res<ThemeResource>) {
     let t = theme.0;
     commands
@@ -171,6 +215,10 @@ fn spawn_home(mut commands: Commands, theme: Res<ThemeResource>) {
                     ..default()
                 },
             ));
+            let mut prompts = PromptBarBundle::new(home_prompt_spec());
+            prompts.node.position_type = PositionType::Absolute;
+            prompts.node.bottom = Val::Px(12.0);
+            root.spawn(prompts);
             spawn_exit_dialog(root, &t);
         });
 }
@@ -247,6 +295,7 @@ fn spawn_exit_dialog(root: &mut ChildSpawnerCommands, t: &Theme) {
                             });
                     }
                 });
+                card.spawn(PromptBarBundle::new(exit_dialog_prompt_spec()));
             });
     });
 }
@@ -277,9 +326,11 @@ fn home_input(
 fn home_pointer_input(
     mut state: ResMut<HomeState>,
     mut commands: MessageWriter<HomeCommand>,
+    mut mouse_intents: MessageWriter<MouseIntent>,
     menu: Query<(&Interaction, &HomeMenuButton), Changed<Interaction>>,
     dialog: Query<(&Interaction, &ExitDialogButton), Changed<Interaction>>,
 ) {
+    let mut mouse_pressed = false;
     for (interaction, button) in &menu {
         if state.exit_dialog != ExitChoice::Closed {
             continue;
@@ -288,14 +339,19 @@ fn home_pointer_input(
             state.focused = button.0;
         }
         if *interaction == Interaction::Pressed {
+            mouse_pressed = true;
             emit_home_command(state.apply(HomeInput::Confirm), &mut commands);
         }
     }
     for (interaction, button) in &dialog {
         if *interaction == Interaction::Pressed && state.exit_dialog != ExitChoice::Closed {
+            mouse_pressed = true;
             state.exit_dialog = button.0;
             emit_home_command(state.apply(HomeInput::Confirm), &mut commands);
         }
+    }
+    if mouse_pressed {
+        mouse_intents.write(MouseIntent);
     }
 }
 
@@ -456,7 +512,45 @@ impl HomeState {
 
 #[cfg(test)]
 mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+    use dtx_ui::widget::nav_legend::{PromptSpec, PromptTrigger};
+
     use super::*;
+
+    fn advertises(spec: &PromptSpec, verb: SystemVerb, text: &str) -> bool {
+        spec.actions.iter().any(|action| {
+            action.text == text && action.triggers.contains(&PromptTrigger::Verb(verb))
+        })
+    }
+
+    fn advertises_mouse_click(spec: &PromptSpec, text: &str) -> bool {
+        spec.actions.iter().any(|action| {
+            action.text == text
+                && action
+                    .triggers
+                    .contains(&PromptTrigger::Mouse(MouseGesture::Click))
+        })
+    }
+
+    #[test]
+    fn home_prompt_declares_move_select_and_exit_semantics() {
+        let spec = home_prompt_spec();
+        assert!(advertises(&spec, SystemVerb::NavigateUp, "Move"));
+        assert!(advertises(&spec, SystemVerb::NavigateDown, "Move"));
+        assert!(advertises(&spec, SystemVerb::Confirm, "Select"));
+        assert!(advertises_mouse_click(&spec, "Select"));
+        assert!(advertises(&spec, SystemVerb::Back, "Exit"));
+    }
+
+    #[test]
+    fn exit_dialog_prompt_declares_horizontal_confirm_and_cancel() {
+        let spec = exit_dialog_prompt_spec();
+        assert!(advertises(&spec, SystemVerb::NavigateLeft, "Move"));
+        assert!(advertises(&spec, SystemVerb::NavigateRight, "Move"));
+        assert!(advertises(&spec, SystemVerb::Confirm, "Select"));
+        assert!(advertises_mouse_click(&spec, "Select"));
+        assert!(advertises(&spec, SystemVerb::Back, "Cancel"));
+    }
 
     #[test]
     fn home_defaults_to_play_and_closed_modal() {
@@ -506,11 +600,60 @@ mod tests {
     }
 
     #[test]
+    fn home_pointer_press_emits_one_mouse_intent_without_changing_the_command() {
+        let mut world = World::new();
+        world.init_resource::<HomeState>();
+        world.init_resource::<Messages<HomeCommand>>();
+        world.init_resource::<Messages<game_shell::MouseIntent>>();
+        let button = world
+            .spawn((Interaction::Hovered, HomeMenuButton(HomeItem::Play)))
+            .id();
+
+        world
+            .run_system_once(home_pointer_input)
+            .expect("pointer system runs for hover");
+        assert_eq!(
+            world
+                .resource_mut::<Messages<game_shell::MouseIntent>>()
+                .drain()
+                .count(),
+            0,
+        );
+        assert_eq!(
+            world
+                .resource_mut::<Messages<HomeCommand>>()
+                .drain()
+                .collect::<Vec<_>>(),
+            Vec::<HomeCommand>::new(),
+        );
+
+        world.entity_mut(button).insert(Interaction::Pressed);
+        world
+            .run_system_once(home_pointer_input)
+            .expect("pointer system runs for press");
+        assert_eq!(
+            world
+                .resource_mut::<Messages<game_shell::MouseIntent>>()
+                .drain()
+                .count(),
+            1,
+        );
+        assert_eq!(
+            world
+                .resource_mut::<Messages<HomeCommand>>()
+                .drain()
+                .collect::<Vec<_>>(),
+            vec![HomeCommand::Play],
+        );
+    }
+
+    #[test]
     fn home_plugin_spawns_three_items_without_system_conflicts() {
         let mut app = App::new();
         app.add_plugins((bevy::MinimalPlugins, bevy::state::app::StatesPlugin));
         app.init_state::<AppState>()
             .add_message::<NavAction>()
+            .add_message::<MouseIntent>()
             .add_message::<TransitionRequest>()
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<dtx_library::SongDb>()
