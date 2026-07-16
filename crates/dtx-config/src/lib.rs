@@ -23,6 +23,7 @@ use thiserror::Error;
 
 pub mod drums;
 pub mod practice;
+pub mod settings;
 
 pub use drums::{BdGroup, CyGroup, DrumsConfig, FtGroup, HhGroup, HitSoundPriority};
 pub use practice::{
