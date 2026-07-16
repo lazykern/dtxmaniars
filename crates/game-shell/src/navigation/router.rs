@@ -575,4 +575,30 @@ mod tests {
             InputSource::Keyboard
         );
     }
+
+    #[test]
+    fn route_verbs_system_delivers_open_system_menu_as_a_live_verb() {
+        let mut app = router_app();
+        app.world_mut()
+            .resource_mut::<NavContextStack>()
+            .push(NavContext::LiveGameplay);
+        app.world_mut().write_message(dtx_input::SystemVerbHit {
+            verb: SystemVerb::OpenSystemMenu,
+            source: VerbSource::Midi,
+        });
+
+        app.update();
+
+        let live = app
+            .world()
+            .resource::<Messages<LiveVerb>>()
+            .iter_current_update_messages()
+            .copied()
+            .collect::<Vec<_>>();
+        assert_eq!(live, vec![LiveVerb(SystemVerb::OpenSystemMenu)]);
+        assert_eq!(
+            app.world().resource::<LastIntentionalInputSource>().0,
+            InputSource::MidiKit,
+        );
+    }
 }
