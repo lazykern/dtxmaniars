@@ -6,12 +6,13 @@
 //! Scheduling (when to reload/apply) is wired by the consuming game crate.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::profiles::{
     keyboard_builtins, keyboard_registry, load_keyboard_registry, load_midi_registry,
     midi_builtins, midi_registry, KeyboardProfile, MidiProfile, ProfileRegistry, RegistryStartup,
 };
+use crate::pump::{update_connection_state, MidiConnected};
 use crate::{lane_owner, BindSource, InputBindings, SystemVerb, BINDABLE_CHANNELS, SYSTEM_VERBS};
 use bevy::prelude::*;
 
@@ -26,6 +27,24 @@ pub struct ActiveInputProfiles {
     /// The active MIDI profile.
     pub midi: MidiProfile,
 }
+
+/// Names and MIDI-port identity for the committed runtime input selection.
+#[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
+pub struct ActiveInputIdentity {
+    /// Selected keyboard profile name.
+    pub keyboard_profile: String,
+    /// Selected MIDI profile name.
+    pub midi_profile: String,
+    /// Port name configured by the selected MIDI profile.
+    pub configured_midi_port: Option<String>,
+    /// Actual port name held by the live MIDI connection, when connected.
+    pub connected_midi_port: Option<String>,
+}
+
+/// Startup ordering boundary for loading committed profiles and identity.
+/// Real MIDI connection startup runs after this set.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ProfileReloadSet;
 
 /// Live, editable bindings — the Bindings tab mutates this; the resolver +
 /// disk follow. Seeded from bindings.toml on Performance enter.
@@ -344,22 +363,71 @@ pub fn reload_profiles(
     mut profiles: ResMut<ActiveInputProfiles>,
     mut resolver: ResMut<BindResolver>,
     mut live: ResMut<LiveBindings>,
+    mut identity: ResMut<ActiveInputIdentity>,
+    mut connected: ResMut<MidiConnected>,
 ) {
     let legacy = crate::default_bindings_path();
+    reload_profiles_from_paths(
+        &keyboard_registry_path(),
+        &midi_registry_path(),
+        &legacy,
+        ReloadTargets {
+            profiles: &mut profiles,
+            resolver: &mut resolver,
+            live: &mut live,
+            identity: &mut identity,
+            connected: &mut connected,
+        },
+    );
+}
+
+struct ReloadTargets<'a> {
+    profiles: &'a mut ActiveInputProfiles,
+    resolver: &'a mut BindResolver,
+    live: &'a mut LiveBindings,
+    identity: &'a mut ActiveInputIdentity,
+    connected: &'a mut MidiConnected,
+}
+
+fn reload_profiles_from_paths(
+    keyboard_path: &Path,
+    midi_path: &Path,
+    legacy_path: &Path,
+    targets: ReloadTargets<'_>,
+) {
+    let ReloadTargets {
+        profiles,
+        resolver,
+        live,
+        identity,
+        connected,
+    } = targets;
     let keyboard = startup_registry(
         "keyboard",
-        load_keyboard_registry(&keyboard_registry_path(), &legacy),
+        load_keyboard_registry(keyboard_path, legacy_path),
         keyboard_registry(),
     );
     let midi = startup_registry(
         "MIDI",
-        load_midi_registry(&midi_registry_path(), &legacy),
+        load_midi_registry(midi_path, legacy_path),
         midi_registry(),
     );
     *profiles = ActiveInputProfiles {
         keyboard: active_keyboard_profile(&keyboard),
         midi: active_midi_profile(&midi),
     };
+    let configured_midi_port = profiles.midi.port.clone();
+    let connected_midi_port = identity
+        .connected_midi_port
+        .take()
+        .filter(|connected| Some(connected) == configured_midi_port.as_ref());
+    *identity = ActiveInputIdentity {
+        keyboard_profile: keyboard.active,
+        midi_profile: midi.active,
+        configured_midi_port,
+        connected_midi_port: None,
+    };
+    update_connection_state(identity, connected, connected_midi_port);
     *resolver = BindResolver::from_profiles(&profiles.keyboard, &profiles.midi);
     live.0 = compose_bindings(&profiles.keyboard, &profiles.midi);
 }
@@ -378,6 +446,116 @@ pub fn apply_live_bindings(live: Res<LiveBindings>, mut resolver: ResMut<BindRes
 mod tests {
     use super::*;
     use dtx_core::EChannel;
+
+    fn identity_registry_dir(name: &str) -> PathBuf {
+        std::env::temp_dir()
+            .join("dtx-input-identity-tests")
+            .join(std::process::id().to_string())
+            .join(name)
+    }
+
+    fn write_identity_registries(root: &std::path::Path, port: Option<&str>) {
+        use crate::profiles::{save_keyboard_registry, save_midi_registry, ProfileRegistry};
+
+        let _ = std::fs::remove_dir_all(root);
+        std::fs::create_dir_all(root).expect("identity test directory creates");
+
+        let mut keyboard = ProfileRegistry {
+            active: "Desk".to_owned(),
+            ..Default::default()
+        };
+        keyboard
+            .profiles
+            .insert("Desk".to_owned(), KeyboardProfile::default());
+        save_keyboard_registry(&root.join("keyboard.toml"), &keyboard)
+            .expect("keyboard registry writes");
+
+        let mut midi = ProfileRegistry {
+            active: "Kit".to_owned(),
+            ..Default::default()
+        };
+        midi.profiles.insert(
+            "Kit".to_owned(),
+            MidiProfile {
+                port: port.map(str::to_owned),
+                ..Default::default()
+            },
+        );
+        save_midi_registry(&root.join("midi.toml"), &midi).expect("MIDI registry writes");
+    }
+
+    fn reload_identity_from(
+        root: &std::path::Path,
+        identity: &mut ActiveInputIdentity,
+        connected: &mut crate::pump::MidiConnected,
+    ) {
+        let mut profiles = ActiveInputProfiles::default();
+        let mut resolver = BindResolver::default();
+        let mut live = LiveBindings::default();
+        reload_profiles_from_paths(
+            &root.join("keyboard.toml"),
+            &root.join("midi.toml"),
+            &root.join("legacy.toml"),
+            ReloadTargets {
+                profiles: &mut profiles,
+                resolver: &mut resolver,
+                live: &mut live,
+                identity,
+                connected,
+            },
+        );
+    }
+
+    #[test]
+    fn active_identity_publishes_selected_profiles_and_configured_port() {
+        let root = identity_registry_dir("publishes");
+        write_identity_registries(&root, Some("TD-17"));
+        let mut identity = ActiveInputIdentity::default();
+        let mut connected = crate::pump::MidiConnected(false);
+
+        reload_identity_from(&root, &mut identity, &mut connected);
+
+        assert_eq!(identity.keyboard_profile, "Desk");
+        assert_eq!(identity.midi_profile, "Kit");
+        assert_eq!(identity.configured_midi_port.as_deref(), Some("TD-17"));
+        assert_eq!(identity.connected_midi_port, None);
+        assert!(!connected.0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn active_identity_preserves_only_matching_connected_port_on_reload() {
+        let root = identity_registry_dir("preserves-matching");
+        write_identity_registries(&root, Some("TD-17"));
+        let mut identity = ActiveInputIdentity {
+            connected_midi_port: Some("TD-17".to_owned()),
+            ..Default::default()
+        };
+        let mut connected = crate::pump::MidiConnected(false);
+
+        reload_identity_from(&root, &mut identity, &mut connected);
+
+        assert_eq!(identity.connected_midi_port.as_deref(), Some("TD-17"));
+        assert!(connected.0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn active_identity_clears_stale_connected_port_on_reload() {
+        let root = identity_registry_dir("clears-stale");
+        write_identity_registries(&root, Some("TD-27"));
+        let mut identity = ActiveInputIdentity {
+            connected_midi_port: Some("TD-17".to_owned()),
+            ..Default::default()
+        };
+        let mut connected = crate::pump::MidiConnected(true);
+
+        reload_identity_from(&root, &mut identity, &mut connected);
+
+        assert_eq!(identity.connected_midi_port, None);
+        assert!(!connected.0);
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn midi_binding_does_not_suppress_keyboard_menu_fallback() {

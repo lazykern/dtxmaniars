@@ -14,9 +14,9 @@ use bevy::time::common_conditions::on_real_timer;
 
 use crate::events::LaneId;
 use crate::midi::{MidiSource, VirtualSource};
-use crate::resolver::BindResolver;
+use crate::resolver::{ActiveInputIdentity, BindResolver};
 #[cfg(feature = "midi")]
-use crate::resolver::LiveBindings;
+use crate::resolver::{LiveBindings, ProfileReloadSet};
 use crate::SystemVerb;
 
 /// A velocity-accepted MIDI hit resolved to lanes, before any gameplay gating.
@@ -100,9 +100,13 @@ struct MidiConnection {
 
 /// Registers the pump. Deliberately a bare `fn` plugin: the consuming game
 /// crate adds it and orders [`InputPumpSet`] against its own input sets.
-/// The caller must also provide the [`BindResolver`] and [`LiveBindings`]
+/// The caller must also provide the [`BindResolver`],
+/// [`crate::resolver::LiveBindings`], and [`crate::resolver::ActiveInputIdentity`]
 /// resources (gameplay-drums registers them via its `bindings` plugin) — the
-/// pump reads them but does not own their lifecycle.
+/// pump reads them but does not own their lifecycle. The caller's Startup
+/// profile reload must run in [`crate::resolver::ProfileReloadSet`], which this
+/// plugin orders the first real-MIDI connection after. [`MidiConnected`] is
+/// initialized here and updated atomically with the identity.
 pub fn plugin(app: &mut App) {
     app.init_resource::<LastMidiHit>()
         .init_resource::<MidiConnected>()
@@ -115,7 +119,7 @@ pub fn plugin(app: &mut App) {
     #[cfg(feature = "midi")]
     {
         app.insert_non_send(MidiConnection::default())
-            .add_systems(Startup, connect_midi)
+            .add_systems(Startup, connect_midi.after(ProfileReloadSet))
             .add_systems(
                 Update,
                 connect_midi.run_if(
@@ -140,25 +144,59 @@ fn connect_midi(
     mut conn: NonSendMut<MidiConnection>,
     live: Res<LiveBindings>,
     mut connected: ResMut<MidiConnected>,
+    mut identity: ResMut<ActiveInputIdentity>,
 ) {
     let filter = live.0.midi.port.clone();
-    if conn.source.is_some() && conn.port_filter == filter {
+    let connected_name = identity.connected_midi_port.clone();
+    let available_ports = crate::midi::available_ports();
+    if connection_is_live(
+        conn.source.is_some(),
+        conn.port_filter.as_deref(),
+        filter.as_deref(),
+        connected_name.as_deref(),
+        &available_ports,
+    ) {
+        update_connection_state(&mut identity, &mut connected, connected_name);
         return;
     }
+
+    conn.source = None;
+    conn.port_filter = filter.clone();
+    update_connection_state(&mut identity, &mut connected, None);
     match crate::midi::RealMidiSource::connect(filter.as_deref()) {
         Ok((src, name)) => {
             info!("MIDI connected: {name}");
             conn.source = Some(src);
-            conn.port_filter = filter;
-            connected.0 = true;
+            update_connection_state(&mut identity, &mut connected, Some(name));
         }
         Err(e) => {
             warn!("MIDI connect failed: {e}");
             conn.source = None;
-            conn.port_filter = filter;
-            connected.0 = false;
+            update_connection_state(&mut identity, &mut connected, None);
         }
     }
+}
+
+pub(crate) fn update_connection_state(
+    identity: &mut ActiveInputIdentity,
+    connected: &mut MidiConnected,
+    port: Option<String>,
+) {
+    identity.connected_midi_port = port;
+    connected.0 = identity.connected_midi_port.is_some();
+}
+
+#[cfg(any(feature = "midi", test))]
+fn connection_is_live(
+    source_present: bool,
+    previous_filter: Option<&str>,
+    configured_filter: Option<&str>,
+    connected_name: Option<&str>,
+    available_ports: &[String],
+) -> bool {
+    source_present
+        && previous_filter == configured_filter
+        && connected_name.is_some_and(|name| available_ports.iter().any(|port| port == name))
 }
 
 /// Drain the real MIDI source into `VirtualSource` so real events are
@@ -253,6 +291,79 @@ fn consume_midi_events(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connection_state_some_sets_identity_and_marker_together() {
+        let mut identity = crate::resolver::ActiveInputIdentity {
+            ..Default::default()
+        };
+        let mut connected = MidiConnected(false);
+
+        update_connection_state(&mut identity, &mut connected, Some("TD-17".into()));
+
+        assert_eq!(identity.connected_midi_port.as_deref(), Some("TD-17"));
+        assert!(connected.0);
+    }
+
+    #[test]
+    fn connection_state_none_clears_identity_and_marker_together() {
+        let mut identity = crate::resolver::ActiveInputIdentity {
+            connected_midi_port: Some("old".into()),
+            ..Default::default()
+        };
+        let mut connected = MidiConnected(true);
+
+        update_connection_state(&mut identity, &mut connected, None);
+
+        assert_eq!(identity.connected_midi_port, None);
+        assert!(!connected.0);
+    }
+
+    #[test]
+    fn live_connection_is_kept_only_for_same_filter_and_available_actual_name() {
+        let ports = vec!["TD-17 MIDI".to_owned(), "USB Keyboard".to_owned()];
+
+        assert!(connection_is_live(
+            true,
+            Some("TD-17"),
+            Some("TD-17"),
+            Some("TD-17 MIDI"),
+            &ports,
+        ));
+    }
+
+    #[test]
+    fn unplugged_actual_port_requires_reconnect() {
+        assert!(!connection_is_live(
+            true,
+            Some("TD-17"),
+            Some("TD-17"),
+            Some("TD-17 MIDI"),
+            &["USB Keyboard".to_owned()],
+        ));
+    }
+
+    #[test]
+    fn source_with_missing_identity_requires_reconnect() {
+        assert!(!connection_is_live(
+            true,
+            Some("TD-17"),
+            Some("TD-17"),
+            None,
+            &["TD-17 MIDI".to_owned()],
+        ));
+    }
+
+    #[test]
+    fn filter_change_requires_reconnect() {
+        assert!(!connection_is_live(
+            true,
+            Some("TD-17"),
+            Some("TD-27"),
+            Some("TD-17 MIDI"),
+            &["TD-17 MIDI".to_owned()],
+        ));
+    }
 
     #[test]
     fn midi_updates_last_hit_and_always_resolves() {
