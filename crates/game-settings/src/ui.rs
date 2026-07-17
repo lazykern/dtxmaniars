@@ -560,17 +560,16 @@ fn sync_category_layout(
         return;
     };
     let overflow = category_overflow(category_layout(window.width()));
-    for mut node in &mut viewports {
-        set_category_overflow(&mut node, overflow);
+    for node in &mut viewports {
+        set_category_overflow(node, overflow);
     }
 }
 
-fn set_category_overflow(node: &mut Node, overflow: Overflow) -> bool {
-    if node.overflow == overflow {
-        return false;
+fn set_category_overflow(mut node: Mut<'_, Node>, overflow: Overflow) {
+    if node.as_ref().overflow == overflow {
+        return;
     }
     node.overflow = overflow;
-    true
 }
 
 fn reveal_selected_tab(
@@ -897,14 +896,67 @@ mod tests {
     }
 
     #[test]
-    fn category_overflow_write_is_skipped_on_the_same_breakpoint() {
-        let mut node = Node {
-            overflow: Overflow::scroll_x(),
-            ..default()
-        };
+    fn category_sync_changes_node_ticks_only_when_overflow_changes() {
+        let mut app = App::new();
+        app.add_systems(Update, sync_category_layout);
+        let window = app
+            .world_mut()
+            .spawn((
+                Window {
+                    resolution: (900, 720).into(),
+                    ..default()
+                },
+                PrimaryWindow,
+            ))
+            .id();
+        let viewport = app
+            .world_mut()
+            .spawn((
+                Node {
+                    overflow: Overflow::scroll_x(),
+                    ..default()
+                },
+                SettingsCategoryViewport,
+            ))
+            .id();
+        app.update();
 
-        assert!(!set_category_overflow(&mut node, Overflow::scroll_x()));
-        assert!(set_category_overflow(&mut node, Overflow::visible()));
-        assert_eq!(node.overflow, Overflow::visible());
+        let before_same = app
+            .world()
+            .entity(viewport)
+            .get_change_ticks::<Node>()
+            .expect("test viewport exists")
+            .changed;
+        app.world_mut()
+            .get_mut::<Window>(window)
+            .expect("test primary window exists")
+            .resolution
+            .set(950.0, 720.0);
+        app.update();
+        let after_same = app
+            .world()
+            .entity(viewport)
+            .get_change_ticks::<Node>()
+            .expect("test viewport exists")
+            .changed;
+        assert_eq!(after_same, before_same);
+
+        app.world_mut()
+            .get_mut::<Window>(window)
+            .expect("test primary window exists")
+            .resolution
+            .set(1280.0, 720.0);
+        app.update();
+        let after_change = app
+            .world()
+            .entity(viewport)
+            .get_change_ticks::<Node>()
+            .expect("test viewport exists")
+            .changed;
+        assert_ne!(after_change, after_same);
+        assert_eq!(
+            app.world().get::<Node>(viewport).map(|node| node.overflow),
+            Some(Overflow::visible())
+        );
     }
 }
