@@ -46,11 +46,19 @@ pub struct BeginBindingCapture {
     pub row: RowId,
 }
 
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureModalAction {
+    Confirm,
+    Clear,
+    Cancel,
+}
+
 #[derive(Resource, Debug, Default, Clone)]
 pub struct BindingCaptureState {
     pub target: Option<BindingTarget>,
     pub candidate: Option<CaptureCandidate>,
     pub error: Option<String>,
+    pub(crate) confirmation_required: bool,
     before_keyboard: Option<ProfileRegistry<KeyboardProfile>>,
     before_midi: Option<ProfileRegistry<MidiProfile>>,
     last_seen_midi_at: Option<Instant>,
@@ -62,6 +70,10 @@ pub struct BindingCaptureState {
 impl BindingCaptureState {
     pub fn is_open(&self) -> bool {
         self.target.is_some()
+    }
+
+    pub fn confirmation_required(&self) -> bool {
+        self.confirmation_required
     }
 }
 
@@ -277,6 +289,17 @@ fn begin_capture(
         let Some(draft) = draft.as_deref_mut() else {
             continue;
         };
+        let editable = match begin.target {
+            BindingTarget::KeyboardLane(_) | BindingTarget::KeyboardSystem(_) => {
+                ensure_keyboard_editable(draft)
+            }
+            BindingTarget::MidiLane(_) | BindingTarget::MidiSystem(_) => {
+                ensure_midi_editable(draft)
+            }
+        };
+        if editable.is_err() {
+            continue;
+        }
         capture.target = Some(begin.target);
         capture.candidate = None;
         capture.error = None;
@@ -312,6 +335,9 @@ fn consume_keyboard_capture(
 ) {
     for event in input.read() {
         if capture.opened_this_frame {
+            continue;
+        }
+        if event.repeat {
             continue;
         }
         if !capture.is_open() || event.state != ButtonState::Pressed {
@@ -386,6 +412,52 @@ fn consume_midi_capture(
     );
 }
 
+fn capture_modal_actions(
+    mut actions: MessageReader<CaptureModalAction>,
+    mut capture: ResMut<BindingCaptureState>,
+    mut draft: Option<ResMut<SettingsDraft>>,
+    mut state: ResMut<SettingsState>,
+    mut stack: ResMut<NavContextStack>,
+    mut raw: ResMut<dtx_input::RawInputOwned>,
+) {
+    for action in actions.read() {
+        let Some(target) = capture.target else {
+            continue;
+        };
+        match action {
+            CaptureModalAction::Cancel => cancel_capture(
+                &mut capture,
+                draft.as_deref_mut(),
+                &mut state,
+                &mut stack,
+                &mut raw,
+            ),
+            CaptureModalAction::Clear => {
+                let Some(draft) = draft.as_deref_mut() else {
+                    continue;
+                };
+                match clear_binding(target, draft) {
+                    Ok(()) => finish_capture(&mut capture, &mut state, &mut stack, &mut raw),
+                    Err(error) => capture.error = Some(error.to_string()),
+                }
+            }
+            CaptureModalAction::Confirm => {
+                if !capture.confirmation_required {
+                    continue;
+                }
+                let (Some(candidate), Some(draft)) = (capture.candidate, draft.as_deref_mut())
+                else {
+                    continue;
+                };
+                match accept_candidate_with_confirmation(target, candidate, draft, true) {
+                    Ok(()) => finish_capture(&mut capture, &mut state, &mut stack, &mut raw),
+                    Err(error) => capture.error = Some(error.to_string()),
+                }
+            }
+        }
+    }
+}
+
 fn try_candidate(
     target: BindingTarget,
     candidate: CaptureCandidate,
@@ -396,25 +468,41 @@ fn try_candidate(
     raw: &mut dtx_input::RawInputOwned,
 ) {
     let Some(draft) = draft else { return };
-    let confirmed = capture.candidate == Some(candidate);
+    let confirmed = capture.confirmation_required && capture.candidate == Some(candidate);
     match accept_candidate_with_confirmation(target, candidate, draft, confirmed) {
         Ok(()) => finish_capture(capture, state, stack, raw),
         Err(CaptureError::ReplacementRequired { owner }) => {
             capture.candidate = Some(candidate);
+            capture.confirmation_required = true;
             capture.error = Some(format!(
-                "{owner:?} owns this source; repeat to confirm replacement"
+                "{} is assigned to {}; press again or confirm replacement",
+                capture_candidate_label(candidate),
+                crate::pages::controls::lane_label(owner),
             ));
         }
         Err(CaptureError::SystemReplacementRequired { owner }) => {
             capture.candidate = Some(candidate);
+            capture.confirmation_required = true;
             capture.error = Some(format!(
-                "{owner:?} owns this source; repeat to confirm replacement"
+                "{} is assigned to {}; press again or confirm replacement",
+                capture_candidate_label(candidate),
+                owner.label(),
             ));
         }
         Err(error) => {
             capture.candidate = Some(candidate);
+            capture.confirmation_required = false;
             capture.error = Some(error.to_string());
         }
+    }
+}
+
+pub(crate) fn capture_candidate_label(candidate: CaptureCandidate) -> String {
+    match candidate {
+        CaptureCandidate::Key(key) => {
+            format!("Key {}", dtx_ui::widget::nav_legend::format_key_label(key))
+        }
+        CaptureCandidate::MidiNote(note) => format!("MIDI note {note}"),
     }
 }
 
@@ -474,6 +562,7 @@ pub(super) fn plugin(app: &mut App) {
     app.init_resource::<BindingCaptureState>()
         .init_resource::<dtx_input::RawInputOwned>()
         .add_message::<BeginBindingCapture>()
+        .add_message::<CaptureModalAction>()
         .add_message::<KeyboardInput>()
         .add_systems(
             Update,
@@ -481,6 +570,7 @@ pub(super) fn plugin(app: &mut App) {
                 begin_capture,
                 consume_keyboard_capture,
                 consume_midi_capture,
+                capture_modal_actions,
             )
                 .chain()
                 .run_if(in_state(game_shell::AppState::Settings)),
@@ -794,6 +884,63 @@ mod tests {
                 .map
                 .get(&EChannel::Snare)
                 .is_some_and(|keys| keys.contains(&KeyCode::F24))));
+    }
+
+    #[test]
+    fn repeated_keyboard_event_cannot_confirm_a_pending_replacement() {
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .insert_state(game_shell::AppState::Settings)
+            .init_resource::<SettingsState>()
+            .init_resource::<NavContextStack>()
+            .insert_resource(editable_draft());
+        plugin(&mut app);
+        app.world_mut().write_message(BeginBindingCapture {
+            target: BindingTarget::KeyboardLane(EChannel::Snare),
+            row: RowId("controls.lane.SD"),
+        });
+        app.update();
+        app.world_mut().write_message(key_event(KeyCode::KeyX));
+        app.update();
+        assert!(app.world().resource::<BindingCaptureState>().is_open());
+        assert_eq!(
+            app.world().resource::<BindingCaptureState>().candidate,
+            Some(CaptureCandidate::Key(KeyCode::KeyX))
+        );
+
+        let mut repeat = key_event(KeyCode::KeyX);
+        repeat.repeat = true;
+        app.world_mut().write_message(repeat);
+        app.update();
+        assert!(app.world().resource::<BindingCaptureState>().is_open());
+
+        app.world_mut().write_message(key_event(KeyCode::KeyX));
+        app.update();
+        assert!(!app.world().resource::<BindingCaptureState>().is_open());
+    }
+
+    #[test]
+    fn direct_capture_request_cannot_bypass_builtin_profile_protection() {
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .insert_state(game_shell::AppState::Settings)
+            .init_resource::<SettingsState>()
+            .init_resource::<NavContextStack>()
+            .insert_resource(fixture_draft());
+        plugin(&mut app);
+        app.world_mut().write_message(BeginBindingCapture {
+            target: BindingTarget::KeyboardLane(EChannel::Snare),
+            row: RowId("controls.lane.SD"),
+        });
+
+        app.update();
+
+        assert!(!app.world().resource::<BindingCaptureState>().is_open());
+        assert!(!app.world().resource::<dtx_input::RawInputOwned>().0);
+        assert_ne!(
+            app.world().resource::<NavContextStack>().top(),
+            Some(NavContext::BindingCapture)
+        );
     }
 
     #[test]

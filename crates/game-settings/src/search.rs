@@ -38,10 +38,19 @@ pub struct SearchState {
 
 /// Build the catalog in stable page/row order from semantic row data only.
 pub fn search_catalog(readiness: &dtx_input::InputReadiness) -> Vec<SearchEntry> {
+    search_catalog_with_context(readiness, None, None, crate::pages::PageRuntime::default())
+}
+
+pub fn search_catalog_with_context(
+    readiness: &dtx_input::InputReadiness,
+    draft: Option<&crate::draft::SettingsDraft>,
+    access: Option<&crate::session::SettingsAccess>,
+    runtime: crate::pages::PageRuntime<'_>,
+) -> Vec<SearchEntry> {
     let mut ordinal = 0;
     let mut entries = Vec::new();
     for page in SettingsPage::ALL {
-        for row in crate::pages::rows(page, readiness) {
+        for row in crate::pages::runtime_rows(page, readiness, draft, access, runtime) {
             if row.id.0.ends_with(".banner") {
                 continue;
             }
@@ -200,6 +209,9 @@ fn activate_selected(
     search: &mut SearchState,
     catalog: &[SearchEntry],
     readiness: &dtx_input::InputReadiness,
+    draft: Option<&crate::draft::SettingsDraft>,
+    access: Option<&crate::session::SettingsAccess>,
+    runtime: crate::pages::PageRuntime<'_>,
     state: &mut SettingsState,
     deep_link: &mut SettingsDeepLink,
     stack: &mut NavContextStack,
@@ -210,7 +222,7 @@ fn activate_selected(
     let Some(entry) = ranked.get(search.selected).copied() else {
         return false;
     };
-    let rows = crate::pages::rows(entry.target.page, readiness);
+    let rows = crate::pages::runtime_rows(entry.target.page, readiness, draft, access, runtime);
     activate_selected_with_rows(search, entry, &rows, state, deep_link, stack, raw, dirty)
 }
 
@@ -240,10 +252,18 @@ fn raw_keyboard_input(
     readiness: Option<Res<dtx_input::InputReadiness>>,
     mut settings: ResMut<SettingsState>,
     mut deep_link: ResMut<SettingsDeepLink>,
+    draft: Option<Res<crate::draft::SettingsDraft>>,
+    access: Option<Res<crate::session::SettingsAccess>>,
+    runtime: crate::pages::PageRuntimeSignals,
 ) {
     let fallback = dtx_input::InputReadiness::default();
     let readiness = readiness.as_deref().unwrap_or(&fallback);
-    let catalog = search_catalog(readiness);
+    let catalog = search_catalog_with_context(
+        readiness,
+        draft.as_deref(),
+        access.as_deref(),
+        runtime.view(),
+    );
     for event in input.read() {
         if !event.state.is_pressed() {
             continue;
@@ -297,6 +317,9 @@ fn raw_keyboard_input(
                     &mut search,
                     &catalog,
                     readiness,
+                    draft.as_deref(),
+                    access.as_deref(),
+                    runtime.view(),
                     &mut settings,
                     &mut deep_link,
                     &mut stack,
@@ -320,10 +343,18 @@ fn midi_navigation(
     readiness: Option<Res<dtx_input::InputReadiness>>,
     mut settings: ResMut<SettingsState>,
     mut deep_link: ResMut<SettingsDeepLink>,
+    draft: Option<Res<crate::draft::SettingsDraft>>,
+    access: Option<Res<crate::session::SettingsAccess>>,
+    runtime: crate::pages::PageRuntimeSignals,
 ) {
     let fallback = dtx_input::InputReadiness::default();
     let readiness = readiness.as_deref().unwrap_or(&fallback);
-    let catalog = search_catalog(readiness);
+    let catalog = search_catalog_with_context(
+        readiness,
+        draft.as_deref(),
+        access.as_deref(),
+        runtime.view(),
+    );
     for action in actions.read() {
         if action.source != InputSource::MidiKit
             || !search_owns_modal(&search, &stack, dirty.as_deref())
@@ -333,7 +364,15 @@ fn midi_navigation(
         let ranked = rank_search(&search.query, &catalog);
         let selected = ranked.get(search.selected).copied();
         let activation_rows = selected
-            .map(|entry| crate::pages::rows(entry.target.page, readiness))
+            .map(|entry| {
+                crate::pages::runtime_rows(
+                    entry.target.page,
+                    readiness,
+                    draft.as_deref(),
+                    access.as_deref(),
+                    runtime.view(),
+                )
+            })
             .unwrap_or_default();
         apply_midi_search_verb(
             action.verb,
@@ -437,7 +476,7 @@ fn spawn_search_contents(
     parent: &mut ChildSpawnerCommands,
     theme: &Theme,
     state: &SearchState,
-    readiness: &dtx_input::InputReadiness,
+    catalog: &[SearchEntry],
 ) {
     parent.spawn((
         Text::new(if state.query.is_empty() {
@@ -449,8 +488,7 @@ fn spawn_search_contents(
         SemanticText(TypographyRole::Title),
         TextColor(theme.text_primary),
     ));
-    let catalog = search_catalog(readiness);
-    let ranked = rank_search(&state.query, &catalog);
+    let ranked = rank_search(&state.query, catalog);
     if ranked.is_empty() {
         parent.spawn((
             Text::new("No settings match."),
@@ -485,6 +523,7 @@ fn spawn_search_contents(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sync_search_overlay(
     mut commands: Commands,
     search: Res<SearchState>,
@@ -492,9 +531,18 @@ fn sync_search_overlay(
     theme: Option<Res<ThemeResource>>,
     roots: Query<Entity, With<crate::ui::SettingsRoot>>,
     mut overlays: Query<(Entity, &mut SearchOverlay)>,
+    draft: Option<Res<crate::draft::SettingsDraft>>,
+    access: Option<Res<crate::session::SettingsAccess>>,
+    runtime: crate::pages::PageRuntimeSignals,
 ) {
     let fallback = dtx_input::InputReadiness::default();
     let readiness = readiness.as_deref().unwrap_or(&fallback);
+    let catalog = search_catalog_with_context(
+        readiness,
+        draft.as_deref(),
+        access.as_deref(),
+        runtime.view(),
+    );
     if !search.open {
         for (entity, _) in &mut overlays {
             commands.entity(entity).despawn();
@@ -506,6 +554,9 @@ fn sync_search_overlay(
         if rendered.query == search.query
             && rendered.selected == search.selected
             && rendered.readiness == *readiness
+            && !draft.as_ref().is_some_and(|value| value.is_changed())
+            && !access.as_ref().is_some_and(|value| value.is_changed())
+            && !runtime.is_changed()
         {
             return;
         }
@@ -515,7 +566,7 @@ fn sync_search_overlay(
         commands
             .entity(entity)
             .despawn_children()
-            .with_children(|parent| spawn_search_contents(parent, &theme, &search, readiness));
+            .with_children(|parent| spawn_search_contents(parent, &theme, &search, &catalog));
         return;
     }
     let Ok(root) = roots.single() else {
@@ -543,7 +594,7 @@ fn sync_search_overlay(
                 },
                 BackgroundColor(Color::srgba(0.02, 0.025, 0.04, 0.96)),
             ))
-            .with_children(|overlay| spawn_search_contents(overlay, &theme, &search, readiness));
+            .with_children(|overlay| spawn_search_contents(overlay, &theme, &search, &catalog));
     });
 }
 
@@ -558,6 +609,9 @@ fn search_pointer_input(
     mut settings: ResMut<SettingsState>,
     mut deep_link: ResMut<SettingsDeepLink>,
     mut mouse: MessageWriter<MouseIntent>,
+    draft: Option<Res<crate::draft::SettingsDraft>>,
+    access: Option<Res<crate::session::SettingsAccess>>,
+    runtime: crate::pages::PageRuntimeSignals,
 ) {
     if !search_owns_modal(&search, &stack, dirty.as_deref()) {
         return;
@@ -569,12 +623,20 @@ fn search_pointer_input(
     };
     let fallback = dtx_input::InputReadiness::default();
     let readiness = readiness.as_deref().unwrap_or(&fallback);
-    let catalog = search_catalog(readiness);
+    let catalog = search_catalog_with_context(
+        readiness,
+        draft.as_deref(),
+        access.as_deref(),
+        runtime.view(),
+    );
     search.selected = index;
     if activate_selected(
         &mut search,
         &catalog,
         readiness,
+        draft.as_deref(),
+        access.as_deref(),
+        runtime.view(),
         &mut settings,
         &mut deep_link,
         &mut stack,
@@ -866,6 +928,7 @@ mod tests {
                 ("controls.conflicts", 36),
                 ("controls.recovery", 37),
                 ("controls.mouse-policy", 38),
+                ("controls.runtime-context", 39),
             ]
         );
         assert!(rank_search("status only", &entries).is_empty());

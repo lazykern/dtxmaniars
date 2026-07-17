@@ -302,7 +302,7 @@ pub fn render_prompt_items(
                         applicable = true;
                         let shifted = matches!(trigger, PromptTrigger::ShiftVerb(_));
                         for key in effective_keyboard_sources(&profiles.keyboard, *verb) {
-                            let label = format_key(key);
+                            let label = format_key_label(key);
                             push_unique(
                                 &mut labels,
                                 if shifted {
@@ -318,7 +318,7 @@ pub fn render_prompt_items(
                         PromptTrigger::Key(key) | PromptTrigger::ShiftKey(key),
                     ) => {
                         applicable = true;
-                        let label = format_key(*key);
+                        let label = format_key_label(*key);
                         push_unique(
                             &mut labels,
                             if matches!(trigger, PromptTrigger::ShiftKey(_)) {
@@ -389,7 +389,8 @@ fn format_midi_note(profiles: &ActiveInputProfiles, note: u8) -> String {
         .map_or_else(|| format!("N{note}"), str::to_owned)
 }
 
-fn format_key(key: KeyCode) -> String {
+/// Compact user-facing label for a physical keyboard key.
+pub fn format_key_label(key: KeyCode) -> String {
     match key {
         KeyCode::ArrowUp => "↑".to_owned(),
         KeyCode::ArrowDown => "↓".to_owned(),

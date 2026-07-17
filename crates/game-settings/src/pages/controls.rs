@@ -1,4 +1,10 @@
-use bevy::prelude::*;
+use bevy::{
+    input::{
+        keyboard::{Key, KeyboardInput},
+        ButtonState,
+    },
+    prelude::*,
+};
 use dtx_core::EChannel;
 use dtx_input::{
     effective_keyboard_sources,
@@ -28,10 +34,38 @@ pub enum KeyboardProfileAction {
 #[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActivateProfileRow(pub RowId);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileWorkflowMode {
+    Select,
+    Create,
+    Rename,
+    Delete,
+}
+
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileModalAction {
+    Choose(usize),
+    Confirm,
+    Cancel,
+}
+
 #[derive(Resource, Debug, Default, Clone, PartialEq, Eq)]
 pub struct ProfileWorkflowState {
+    pub mode: Option<ProfileWorkflowMode>,
+    pub input: String,
+    pub choices: Vec<String>,
+    pub selected: usize,
+    pub active_name: String,
+    pub fallback_name: String,
     pub delete_confirmation: bool,
     pub error: Option<String>,
+    opened_this_frame: bool,
+}
+
+impl ProfileWorkflowState {
+    pub fn is_open(&self) -> bool {
+        self.mode.is_some()
+    }
 }
 
 pub fn apply_keyboard_profile_action(
@@ -122,6 +156,7 @@ fn activate_profile_rows(
     mut workflow: ResMut<ProfileWorkflowState>,
     mut draft: Option<ResMut<crate::draft::SettingsDraft>>,
     mut stack: ResMut<NavContextStack>,
+    mut raw: ResMut<dtx_input::RawInputOwned>,
 ) {
     for action in actions.read() {
         let Some(draft) = draft.as_deref_mut() else {
@@ -130,54 +165,52 @@ fn activate_profile_rows(
         let result = match action.0 .0 {
             "controls.profile.select" => {
                 let builtins = keyboard_builtins();
-                let names = builtins
+                workflow.choices = builtins
                     .keys()
                     .chain(draft.keyboard_registry.draft.profiles.keys())
                     .cloned()
                     .collect::<Vec<_>>();
-                let current = names
+                workflow.selected = workflow
+                    .choices
                     .iter()
                     .position(|name| name == &draft.keyboard_registry.draft.active)
                     .unwrap_or(0);
-                names.get((current + 1) % names.len().max(1)).map_or_else(
-                    || Err("no keyboard profiles are available".into()),
-                    |name| {
-                        apply_keyboard_profile_action(
-                            draft,
-                            KeyboardProfileAction::Select(name.clone()),
-                        )
-                    },
-                )
+                workflow.mode = Some(ProfileWorkflowMode::Select);
+                open_profile_modal(&mut workflow, &mut stack, &mut raw);
+                continue;
             }
             "controls.profile.create" => {
                 let builtins = keyboard_builtins();
-                let name = suggest_copy_name(
+                workflow.input = suggest_copy_name(
                     "Keyboard profile",
                     builtins
                         .keys()
                         .chain(draft.keyboard_registry.draft.profiles.keys())
                         .map(String::as_str),
                 );
-                apply_keyboard_profile_action(draft, KeyboardProfileAction::Create { name })
+                workflow.mode = Some(ProfileWorkflowMode::Create);
+                open_profile_modal(&mut workflow, &mut stack, &mut raw);
+                continue;
             }
             "controls.profile.rename" => {
-                let builtins = keyboard_builtins();
-                let name = suggest_copy_name(
-                    &draft.keyboard_registry.draft.active,
-                    builtins
-                        .keys()
-                        .chain(draft.keyboard_registry.draft.profiles.keys())
-                        .map(String::as_str),
-                );
-                apply_keyboard_profile_action(draft, KeyboardProfileAction::Rename { name })
+                workflow.input = draft.keyboard_registry.draft.active.clone();
+                workflow.mode = Some(ProfileWorkflowMode::Rename);
+                open_profile_modal(&mut workflow, &mut stack, &mut raw);
+                continue;
             }
             "controls.profile.duplicate" => {
                 apply_keyboard_profile_action(draft, KeyboardProfileAction::Duplicate)
             }
             "controls.profile.delete" => {
+                workflow.mode = Some(ProfileWorkflowMode::Delete);
                 workflow.delete_confirmation = true;
-                workflow.error = None;
-                stack.push(NavContext::ModalDialog);
+                workflow.active_name = draft.keyboard_registry.draft.active.clone();
+                workflow.fallback_name = keyboard_builtins()
+                    .keys()
+                    .next()
+                    .cloned()
+                    .unwrap_or_default();
+                open_profile_modal(&mut workflow, &mut stack, &mut raw);
                 continue;
             }
             _ => continue,
@@ -186,51 +219,209 @@ fn activate_profile_rows(
     }
 }
 
-fn confirm_profile_delete(
-    mut actions: MessageReader<NavAction>,
+fn open_profile_modal(
+    workflow: &mut ProfileWorkflowState,
+    stack: &mut NavContextStack,
+    raw: &mut dtx_input::RawInputOwned,
+) {
+    workflow.error = None;
+    workflow.opened_this_frame = true;
+    stack.push(NavContext::ModalDialog);
+    raw.0 = true;
+}
+
+fn close_profile_modal(
+    workflow: &mut ProfileWorkflowState,
+    stack: &mut NavContextStack,
+    raw: &mut dtx_input::RawInputOwned,
+) {
+    *workflow = ProfileWorkflowState::default();
+    stack.pop(NavContext::ModalDialog);
+    raw.0 = false;
+}
+
+fn confirm_profile_workflow(
+    workflow: &mut ProfileWorkflowState,
+    draft: &mut crate::draft::SettingsDraft,
+    stack: &mut NavContextStack,
+    raw: &mut dtx_input::RawInputOwned,
+) {
+    let result = match workflow.mode {
+        Some(ProfileWorkflowMode::Select) => workflow
+            .choices
+            .get(workflow.selected)
+            .cloned()
+            .ok_or_else(|| "no keyboard profile is selected".into())
+            .and_then(|name| {
+                apply_keyboard_profile_action(draft, KeyboardProfileAction::Select(name))
+            }),
+        Some(ProfileWorkflowMode::Create) => apply_keyboard_profile_action(
+            draft,
+            KeyboardProfileAction::Create {
+                name: workflow.input.clone(),
+            },
+        ),
+        Some(ProfileWorkflowMode::Rename) => apply_keyboard_profile_action(
+            draft,
+            KeyboardProfileAction::Rename {
+                name: workflow.input.clone(),
+            },
+        ),
+        Some(ProfileWorkflowMode::Delete) => {
+            apply_keyboard_profile_action(draft, KeyboardProfileAction::Delete { confirmed: true })
+        }
+        None => return,
+    };
+    match result {
+        Ok(_) => close_profile_modal(workflow, stack, raw),
+        Err(error) => workflow.error = Some(error),
+    }
+}
+
+fn move_profile_selection(workflow: &mut ProfileWorkflowState, delta: isize) {
+    if workflow.choices.is_empty() {
+        workflow.selected = 0;
+        return;
+    }
+    workflow.selected =
+        (workflow.selected as isize + delta).rem_euclid(workflow.choices.len() as isize) as usize;
+}
+
+fn raw_profile_keyboard(
+    mut input: MessageReader<KeyboardInput>,
     mut workflow: ResMut<ProfileWorkflowState>,
     mut draft: Option<ResMut<crate::draft::SettingsDraft>>,
     mut stack: ResMut<NavContextStack>,
+    mut raw: ResMut<dtx_input::RawInputOwned>,
 ) {
-    for action in actions.read() {
-        if !workflow.delete_confirmation || stack.top() != Some(NavContext::ModalDialog) {
+    for event in input.read() {
+        if !workflow.is_open()
+            || workflow.opened_this_frame
+            || event.repeat
+            || event.state != ButtonState::Pressed
+        {
             continue;
         }
-        match action.verb {
-            SystemVerb::Confirm => {
-                workflow.error = draft.as_deref_mut().and_then(|draft| {
-                    apply_keyboard_profile_action(
-                        draft,
-                        KeyboardProfileAction::Delete { confirmed: true },
-                    )
-                    .err()
-                });
-                workflow.delete_confirmation = false;
-                stack.pop(NavContext::ModalDialog);
+        match event.key_code {
+            dtx_input::KeyCode::Escape => close_profile_modal(&mut workflow, &mut stack, &mut raw),
+            dtx_input::KeyCode::Enter => {
+                if let Some(draft) = draft.as_deref_mut() {
+                    confirm_profile_workflow(&mut workflow, draft, &mut stack, &mut raw);
+                }
             }
-            SystemVerb::Back => {
-                workflow.delete_confirmation = false;
-                stack.pop(NavContext::ModalDialog);
+            dtx_input::KeyCode::ArrowUp => move_profile_selection(&mut workflow, -1),
+            dtx_input::KeyCode::ArrowDown => move_profile_selection(&mut workflow, 1),
+            dtx_input::KeyCode::Backspace
+                if matches!(
+                    workflow.mode,
+                    Some(ProfileWorkflowMode::Create | ProfileWorkflowMode::Rename)
+                ) =>
+            {
+                workflow.input.pop();
+                workflow.error = None;
+            }
+            _ if matches!(
+                workflow.mode,
+                Some(ProfileWorkflowMode::Create | ProfileWorkflowMode::Rename)
+            ) =>
+            {
+                if let Key::Character(text) = &event.logical_key {
+                    if !text.chars().any(char::is_control) {
+                        workflow.input.push_str(text);
+                        workflow.error = None;
+                    }
+                }
             }
             _ => {}
         }
     }
 }
 
+fn profile_modal_navigation(
+    mut actions: MessageReader<NavAction>,
+    mut workflow: ResMut<ProfileWorkflowState>,
+    mut draft: Option<ResMut<crate::draft::SettingsDraft>>,
+    mut stack: ResMut<NavContextStack>,
+    mut raw: ResMut<dtx_input::RawInputOwned>,
+) {
+    for action in actions.read() {
+        if !workflow.is_open() || stack.top() != Some(NavContext::ModalDialog) {
+            continue;
+        }
+        if workflow.opened_this_frame || action.source != game_shell::InputSource::MidiKit {
+            continue;
+        }
+        match action.verb {
+            SystemVerb::NavigateUp => move_profile_selection(&mut workflow, -1),
+            SystemVerb::NavigateDown => move_profile_selection(&mut workflow, 1),
+            SystemVerb::Confirm => {
+                if let Some(draft) = draft.as_deref_mut() {
+                    confirm_profile_workflow(&mut workflow, draft, &mut stack, &mut raw);
+                }
+            }
+            SystemVerb::Back => close_profile_modal(&mut workflow, &mut stack, &mut raw),
+            _ => {}
+        }
+    }
+}
+
+fn profile_modal_actions(
+    mut actions: MessageReader<ProfileModalAction>,
+    mut workflow: ResMut<ProfileWorkflowState>,
+    mut draft: Option<ResMut<crate::draft::SettingsDraft>>,
+    mut stack: ResMut<NavContextStack>,
+    mut raw: ResMut<dtx_input::RawInputOwned>,
+) {
+    for action in actions.read() {
+        if !workflow.is_open() {
+            continue;
+        }
+        match action {
+            ProfileModalAction::Choose(index) => {
+                workflow.selected = (*index).min(workflow.choices.len().saturating_sub(1));
+                if let Some(draft) = draft.as_deref_mut() {
+                    confirm_profile_workflow(&mut workflow, draft, &mut stack, &mut raw);
+                }
+            }
+            ProfileModalAction::Confirm => {
+                if let Some(draft) = draft.as_deref_mut() {
+                    confirm_profile_workflow(&mut workflow, draft, &mut stack, &mut raw);
+                }
+            }
+            ProfileModalAction::Cancel => {
+                close_profile_modal(&mut workflow, &mut stack, &mut raw);
+            }
+        }
+    }
+}
+
+fn finish_profile_open_frame(mut workflow: ResMut<ProfileWorkflowState>) {
+    workflow.opened_this_frame = false;
+}
+
 pub fn cleanup_profile_workflow(
     mut workflow: ResMut<ProfileWorkflowState>,
     mut stack: ResMut<NavContextStack>,
+    mut raw: ResMut<dtx_input::RawInputOwned>,
 ) {
-    *workflow = ProfileWorkflowState::default();
-    stack.pop(NavContext::ModalDialog);
+    close_profile_modal(&mut workflow, &mut stack, &mut raw);
 }
 
 pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<ProfileWorkflowState>()
+        .init_resource::<dtx_input::RawInputOwned>()
         .add_message::<ActivateProfileRow>()
+        .add_message::<ProfileModalAction>()
+        .add_message::<KeyboardInput>()
         .add_systems(
             Update,
-            (activate_profile_rows, confirm_profile_delete)
+            (
+                activate_profile_rows,
+                raw_profile_keyboard,
+                profile_modal_navigation,
+                profile_modal_actions,
+                finish_profile_open_frame,
+            )
                 .chain()
                 .after(crate::navigation::consume_settings_navigation)
                 .run_if(in_state(game_shell::AppState::Settings)),
@@ -242,6 +433,14 @@ pub fn rows(context: &PageContext<'_>) -> Vec<SettingsRow> {
     let keyboard_availability = availability(&context.access.keyboard);
     let keyboard_builtin =
         keyboard_builtins().contains_key(&context.draft.keyboard_registry.draft.active);
+    let binding_availability =
+        if keyboard_builtin && keyboard_availability == RowAvailability::Enabled {
+            RowAvailability::Disabled {
+                reason: "Duplicate this built-in profile before editing bindings".into(),
+            }
+        } else {
+            keyboard_availability.clone()
+        };
 
     let mut rows = vec![
         status(
@@ -302,7 +501,7 @@ pub fn rows(context: &PageContext<'_>) -> Vec<SettingsRow> {
             keyboard_lane_id(lane),
             lane_label(lane).into(),
             format_keys(keyboard.map.get(&lane).map(Vec::as_slice).unwrap_or(&[])),
-            keyboard_availability.clone(),
+            binding_availability.clone(),
             SettingsRowSource::KeyboardBinding {
                 lane: Some(lane),
                 verb: None,
@@ -326,12 +525,27 @@ pub fn rows(context: &PageContext<'_>) -> Vec<SettingsRow> {
         } else {
             format_keys(keyboard.system.get(&verb).map(Vec::as_slice).unwrap_or(&[]))
         };
+        let conflict = keyboard
+            .system
+            .get(&verb)
+            .into_iter()
+            .flatten()
+            .find_map(|key| {
+                keyboard.key_owners(*key).into_iter().next().map(|owner| {
+                    format!(
+                        "{key:?}: {} conflicts with {}.",
+                        verb.label(),
+                        lane_label(owner)
+                    )
+                })
+            });
+        let description = conflict.as_deref().unwrap_or(sharing);
         rows.push(binding_row_with_description(
             keyboard_system_id(verb),
             verb.label().into(),
             keyboard_value,
-            sharing,
-            keyboard_availability.clone(),
+            description,
+            binding_availability.clone(),
             SettingsRowSource::KeyboardBinding {
                 lane: None,
                 verb: Some(verb),
@@ -353,6 +567,43 @@ pub fn rows(context: &PageContext<'_>) -> Vec<SettingsRow> {
         RowId("controls.mouse-policy"),
         "Mouse policy",
         "Mouse clicks select controls but are never captured as bindings.".into(),
+    ));
+    let identity = if context.identity_available {
+        format!(
+            "Keyboard profile {}; MIDI profile {}",
+            context.identity.keyboard_profile, context.identity.midi_profile
+        )
+    } else {
+        "input identity unavailable".into()
+    };
+    let connected = if context.midi_status_available {
+        format!("connected {}", context.midi_connected)
+    } else {
+        "MIDI connection status unavailable".into()
+    };
+    let last_hit = if !context.last_midi_hit_available {
+        "MIDI hit status unavailable".into()
+    } else {
+        context.last_midi_hit.at.map_or_else(
+            || "no MIDI hit observed".into(),
+            |_| format!("last MIDI note {}", context.last_midi_hit.note),
+        )
+    };
+    let songs = context.song_db.map_or_else(
+        || "song library unavailable".into(),
+        |songs| format!("{} songs", songs.len()),
+    );
+    let ports = if !context.ports_available {
+        "MIDI port list unavailable".into()
+    } else if context.ports.is_empty() {
+        "no enumerated MIDI ports".into()
+    } else {
+        format!("ports {}", context.ports.join(", "))
+    };
+    rows.push(status(
+        RowId("controls.runtime-context"),
+        "Runtime input context",
+        format!("{identity}; {connected}; {last_hit}; {songs}; {ports}.",),
     ));
     rows
 }
@@ -433,7 +684,7 @@ fn format_keys(keys: &[dtx_input::KeyCode]) -> String {
     }
 }
 
-const fn lane_label(lane: EChannel) -> &'static str {
+pub(crate) const fn lane_label(lane: EChannel) -> &'static str {
     match lane {
         EChannel::HiHatClose => "Hi-Hat Close",
         EChannel::Snare => "Snare",
@@ -493,6 +744,7 @@ const fn keyboard_system_id(verb: SystemVerb) -> RowId {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::time::Instant;
 
     use dtx_config::Config;
     use dtx_input::{
@@ -502,6 +754,42 @@ mod tests {
     use game_shell::{InputSource, NavAction, NavContext, NavContextStack, SystemVerb};
 
     use super::*;
+
+    fn press_key(app: &mut App, key_code: dtx_input::KeyCode, logical_key: Key) {
+        app.world_mut().write_message(KeyboardInput {
+            key_code,
+            logical_key,
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+        app.update();
+    }
+
+    fn type_text(app: &mut App, text: &str) {
+        for character in text.chars() {
+            press_key(
+                app,
+                dtx_input::KeyCode::Unidentified(
+                    bevy::input::keyboard::NativeKeyCode::Unidentified,
+                ),
+                Key::Character(character.to_string().into()),
+            );
+        }
+    }
+
+    fn clear_profile_input(app: &mut App) {
+        let count = app
+            .world()
+            .resource::<ProfileWorkflowState>()
+            .input
+            .chars()
+            .count();
+        for _ in 0..count {
+            press_key(app, dtx_input::KeyCode::Backspace, Key::Backspace);
+        }
+    }
     use crate::{
         draft::SettingsDraft,
         model::{RowAvailability, SettingsRowSource},
@@ -541,6 +829,136 @@ mod tests {
                     if candidate == verb
             )));
         }
+    }
+
+    #[test]
+    fn builtin_binding_rows_require_duplicate_and_user_copy_enables_them() {
+        let mut draft = fixture_draft();
+        let access = SettingsAccess {
+            keyboard: RegistryAccess::Writable,
+            midi: RegistryAccess::Writable,
+        };
+        let readiness = InputReadiness::default();
+        let identity = ActiveInputIdentity::default();
+        let last = LastMidiHit::default();
+        let rows = super::rows(&PageContext::without_library(
+            &draft, &access, &readiness, &identity, false, &last,
+        ));
+        assert!(rows
+            .iter()
+            .filter(|row| matches!(row.source, SettingsRowSource::KeyboardBinding { .. }))
+            .all(|row| matches!(
+                &row.availability,
+                RowAvailability::Disabled { reason } if reason.contains("Duplicate")
+            )));
+
+        apply_keyboard_profile_action(&mut draft, KeyboardProfileAction::Duplicate)
+            .expect("duplicate creates editable user profile");
+        let rows = super::rows(&PageContext::without_library(
+            &draft, &access, &readiness, &identity, false, &last,
+        ));
+        assert!(rows
+            .iter()
+            .filter(|row| matches!(row.source, SettingsRowSource::KeyboardBinding { .. }))
+            .all(|row| row.availability == RowAvailability::Enabled));
+    }
+
+    #[test]
+    fn live_system_conflict_names_source_verb_and_lane_owner() {
+        let mut draft = fixture_draft();
+        apply_keyboard_profile_action(&mut draft, KeyboardProfileAction::Duplicate)
+            .expect("editable profile");
+        let active = draft.keyboard_registry.draft.active.clone();
+        let profile = draft
+            .keyboard_registry
+            .draft
+            .profiles
+            .get_mut(&active)
+            .expect("profile");
+        profile.add_key(dtx_core::EChannel::Snare, dtx_input::KeyCode::KeyQ);
+        profile.add_system_key(SystemVerb::Pause, dtx_input::KeyCode::KeyQ);
+        let access = SettingsAccess {
+            keyboard: RegistryAccess::Writable,
+            midi: RegistryAccess::Writable,
+        };
+        let readiness = InputReadiness::default();
+        let identity = ActiveInputIdentity::default();
+        let last = LastMidiHit::default();
+        let rows = super::rows(&PageContext::without_library(
+            &draft, &access, &readiness, &identity, false, &last,
+        ));
+        let pause = rows
+            .iter()
+            .find(|row| row.id == RowId("controls.system.pause"))
+            .expect("Pause row");
+        assert!(pause.description.contains("KeyQ"));
+        assert!(pause.description.contains("Pause"));
+        assert!(pause.description.contains("Snare"));
+        let confirm = rows
+            .iter()
+            .find(|row| row.id == RowId("controls.system.confirm"))
+            .expect("Confirm row");
+        assert!(confirm
+            .description
+            .contains("sharing with gameplay lanes is allowed"));
+    }
+
+    #[derive(Resource, Default)]
+    struct RuntimeRowProbe(String);
+
+    fn probe_runtime_rows(
+        runtime: crate::pages::PageRuntimeSignals,
+        draft: Res<SettingsDraft>,
+        access: Res<SettingsAccess>,
+        readiness: Res<InputReadiness>,
+        mut probe: ResMut<RuntimeRowProbe>,
+    ) {
+        probe.0 = crate::pages::runtime_rows(
+            crate::model::SettingsPage::Controls,
+            &readiness,
+            Some(&draft),
+            Some(&access),
+            runtime.view(),
+        )
+        .into_iter()
+        .find(|row| row.id == RowId("controls.runtime-context"))
+        .map(|row| row.description)
+        .unwrap_or_default();
+    }
+
+    #[test]
+    fn system_param_threads_actual_optional_runtime_resources_into_rows() {
+        let mut app = App::new();
+        app.insert_resource(fixture_draft())
+            .insert_resource(SettingsAccess {
+                keyboard: RegistryAccess::Writable,
+                midi: RegistryAccess::Writable,
+            })
+            .init_resource::<InputReadiness>()
+            .insert_resource(ActiveInputIdentity {
+                keyboard_profile: "Actual Keyboard".into(),
+                midi_profile: "Actual Kit".into(),
+                configured_midi_port: Some("Configured".into()),
+                connected_midi_port: Some("Live Port".into()),
+            })
+            .insert_resource(dtx_input::MidiConnected(true))
+            .insert_resource(LastMidiHit {
+                note: 77,
+                at: Some(Instant::now()),
+                ..default()
+            })
+            .insert_resource(dtx_library::SongDb::default())
+            .insert_resource(crate::model::AvailableMidiPorts(vec!["Live Port".into()]))
+            .init_resource::<RuntimeRowProbe>()
+            .add_systems(Update, probe_runtime_rows);
+        app.update();
+        let evidence = &app.world().resource::<RuntimeRowProbe>().0;
+        assert!(evidence.contains("Actual Keyboard"));
+        assert!(evidence.contains("Actual Kit"));
+        assert!(evidence.contains("connected true"));
+        assert!(evidence.contains("note 77"));
+        assert!(evidence.contains("0 songs"));
+        assert!(evidence.contains("Live Port"));
     }
 
     #[test]
@@ -690,13 +1108,7 @@ mod tests {
             .profiles
             .contains_key(&duplicated));
 
-        app.world_mut().write_message(NavAction {
-            verb: SystemVerb::Confirm,
-            source: InputSource::Keyboard,
-            coarse: false,
-            repeated: false,
-        });
-        app.update();
+        press_key(&mut app, dtx_input::KeyCode::Enter, Key::Enter);
         assert!(
             !app.world()
                 .resource::<ProfileWorkflowState>()
@@ -714,5 +1126,167 @@ mod tests {
             app.world().resource::<NavContextStack>().top(),
             Some(NavContext::ModalDialog)
         );
+    }
+
+    #[test]
+    fn create_rename_select_and_cancel_run_as_visible_user_driven_workflows() {
+        let initial = fixture_draft();
+        let initial_registry = initial.keyboard_registry.draft.clone();
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .insert_state(game_shell::AppState::Settings)
+            .insert_resource(initial)
+            .init_resource::<NavContextStack>()
+            .add_message::<NavAction>();
+        plugin(&mut app);
+
+        app.world_mut()
+            .write_message(ActivateProfileRow(RowId("controls.profile.create")));
+        app.update();
+        assert!(app
+            .world()
+            .resource::<ProfileWorkflowState>()
+            .input
+            .starts_with("Keyboard profile"));
+        assert_eq!(
+            app.world()
+                .resource::<SettingsDraft>()
+                .keyboard_registry
+                .draft,
+            initial_registry
+        );
+
+        clear_profile_input(&mut app);
+        type_text(&mut app, dtx_input::profiles::KEYBOARD_DEFAULT_NAME);
+        press_key(&mut app, dtx_input::KeyCode::Enter, Key::Enter);
+        assert!(app.world().resource::<ProfileWorkflowState>().is_open());
+        assert!(app
+            .world()
+            .resource::<ProfileWorkflowState>()
+            .error
+            .is_some());
+        assert_eq!(
+            app.world()
+                .resource::<SettingsDraft>()
+                .keyboard_registry
+                .draft,
+            initial_registry
+        );
+        press_key(&mut app, dtx_input::KeyCode::Escape, Key::Escape);
+        assert!(!app.world().resource::<ProfileWorkflowState>().is_open());
+        assert!(!app.world().resource::<dtx_input::RawInputOwned>().0);
+        assert_eq!(
+            app.world()
+                .resource::<SettingsDraft>()
+                .keyboard_registry
+                .draft,
+            initial_registry
+        );
+
+        app.world_mut()
+            .write_message(ActivateProfileRow(RowId("controls.profile.duplicate")));
+        app.update();
+        let duplicated = app
+            .world()
+            .resource::<SettingsDraft>()
+            .keyboard_registry
+            .draft
+            .active
+            .clone();
+        app.world_mut()
+            .write_message(ActivateProfileRow(RowId("controls.profile.rename")));
+        app.update();
+        assert_eq!(
+            app.world().resource::<ProfileWorkflowState>().input,
+            duplicated
+        );
+        clear_profile_input(&mut app);
+        type_text(&mut app, "Studio");
+        press_key(&mut app, dtx_input::KeyCode::Enter, Key::Enter);
+        assert_eq!(
+            app.world()
+                .resource::<SettingsDraft>()
+                .keyboard_registry
+                .draft
+                .active,
+            "Studio"
+        );
+
+        app.world_mut()
+            .write_message(ActivateProfileRow(RowId("controls.profile.select")));
+        app.update();
+        let default_index = app
+            .world()
+            .resource::<ProfileWorkflowState>()
+            .choices
+            .iter()
+            .position(|name| name == dtx_input::profiles::KEYBOARD_DEFAULT_NAME)
+            .expect("built-in profile is present in the chooser");
+        app.world_mut()
+            .write_message(ProfileModalAction::Choose(default_index));
+        app.update();
+        assert_eq!(
+            app.world()
+                .resource::<SettingsDraft>()
+                .keyboard_registry
+                .draft
+                .active,
+            dtx_input::profiles::KEYBOARD_DEFAULT_NAME
+        );
+        assert!(!app.world().resource::<ProfileWorkflowState>().is_open());
+    }
+
+    #[test]
+    fn delete_opening_confirm_cannot_self_confirm_in_the_same_frame() {
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .insert_state(game_shell::AppState::Settings)
+            .init_resource::<NavContextStack>()
+            .add_message::<NavAction>()
+            .add_message::<game_shell::TransitionRequest>()
+            .add_plugins(crate::GameSettingsPlugin);
+        app.update();
+        let mut draft = fixture_draft();
+        let active = apply_keyboard_profile_action(&mut draft, KeyboardProfileAction::Duplicate)
+            .expect("fixture user profile");
+        app.world_mut().insert_resource(draft);
+        *app.world_mut()
+            .resource_mut::<crate::state::SettingsState>() = crate::state::SettingsState {
+            page: crate::model::SettingsPage::Controls,
+            focus: crate::state::SettingsFocus::Rows { index: 5 },
+        };
+        app.world_mut()
+            .resource_mut::<NavContextStack>()
+            .push(NavContext::SettingsRows);
+
+        app.world_mut().write_message(NavAction {
+            verb: SystemVerb::Confirm,
+            source: InputSource::Keyboard,
+            coarse: false,
+            repeated: false,
+        });
+        app.update();
+
+        assert!(app
+            .world()
+            .resource::<SettingsDraft>()
+            .keyboard_registry
+            .draft
+            .profiles
+            .contains_key(&active));
+        assert!(
+            app.world()
+                .resource::<ProfileWorkflowState>()
+                .delete_confirmation
+        );
+
+        press_key(&mut app, dtx_input::KeyCode::Enter, Key::Enter);
+        assert!(!app
+            .world()
+            .resource::<SettingsDraft>()
+            .keyboard_registry
+            .draft
+            .profiles
+            .contains_key(&active));
     }
 }

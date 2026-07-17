@@ -29,6 +29,7 @@ impl Plugin for GameSettingsPlugin {
         app.init_resource::<state::SettingsState>()
             .init_resource::<model::SettingsDeepLink>()
             .init_resource::<model::SettingsDraftProfiles>()
+            .init_resource::<model::AvailableMidiPorts>()
             .init_resource::<rows::SettingsEditSnapshot>()
             .init_resource::<session::SettingsStorage>()
             .init_resource::<persistence::SettingsSaveStatus>()

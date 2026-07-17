@@ -14,6 +14,10 @@ pub struct SettingsDraftProfiles {
     pub midi: MidiProfile,
 }
 
+/// Last enumerated MIDI input ports supplied to Settings page builders.
+#[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
+pub struct AvailableMidiPorts(pub Vec<String>);
+
 /// Fixed top-level Settings categories.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SettingsPage {

@@ -2,6 +2,7 @@
 
 pub mod controls;
 
+use bevy::{ecs::system::SystemParam, prelude::*};
 use dtx_input::{ActiveInputIdentity, InputReadiness, LastMidiHit, MidiGameplay, ThroneStatus};
 
 use crate::{
@@ -20,6 +21,59 @@ pub struct PageContext<'a> {
     pub last_midi_hit: &'a LastMidiHit,
     pub song_db: Option<&'a dtx_library::SongDb>,
     pub ports: &'a [String],
+    pub identity_available: bool,
+    pub midi_status_available: bool,
+    pub last_midi_hit_available: bool,
+    pub ports_available: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PageRuntime<'a> {
+    pub identity: Option<&'a ActiveInputIdentity>,
+    pub midi_connected: Option<&'a dtx_input::MidiConnected>,
+    pub last_midi_hit: Option<&'a LastMidiHit>,
+    pub song_db: Option<&'a dtx_library::SongDb>,
+    pub ports: Option<&'a crate::model::AvailableMidiPorts>,
+}
+
+#[derive(SystemParam)]
+pub struct PageRuntimeSignals<'w> {
+    identity: Option<Res<'w, ActiveInputIdentity>>,
+    midi_connected: Option<Res<'w, dtx_input::MidiConnected>>,
+    last_midi_hit: Option<Res<'w, LastMidiHit>>,
+    song_db: Option<Res<'w, dtx_library::SongDb>>,
+    ports: Option<Res<'w, crate::model::AvailableMidiPorts>>,
+}
+
+impl PageRuntimeSignals<'_> {
+    pub fn view(&self) -> PageRuntime<'_> {
+        PageRuntime {
+            identity: self.identity.as_deref(),
+            midi_connected: self.midi_connected.as_deref(),
+            last_midi_hit: self.last_midi_hit.as_deref(),
+            song_db: self.song_db.as_deref(),
+            ports: self.ports.as_deref(),
+        }
+    }
+
+    pub fn is_changed(&self) -> bool {
+        self.identity
+            .as_ref()
+            .is_some_and(|value| value.is_changed())
+            || self
+                .midi_connected
+                .as_ref()
+                .is_some_and(|value| value.is_changed())
+            || self
+                .last_midi_hit
+                .as_ref()
+                .is_some_and(|value| value.is_changed())
+            || self
+                .song_db
+                .as_ref()
+                .is_some_and(|value| value.is_changed())
+            || self.ports.as_ref().is_some_and(|value| value.is_changed())
+    }
 }
 
 impl<'a> PageContext<'a> {
@@ -40,6 +94,10 @@ impl<'a> PageContext<'a> {
             last_midi_hit,
             song_db: None,
             ports: &[],
+            identity_available: true,
+            midi_status_available: true,
+            last_midi_hit_available: true,
+            ports_available: false,
         }
     }
 }
@@ -59,6 +117,7 @@ pub fn runtime_rows(
     readiness: &InputReadiness,
     draft: Option<&SettingsDraft>,
     access: Option<&SettingsAccess>,
+    runtime: PageRuntime<'_>,
 ) -> Vec<SettingsRow> {
     if page != SettingsPage::Controls {
         return setup_rows(page, readiness);
@@ -84,18 +143,33 @@ pub fn runtime_rows(
         };
         &fallback_access
     };
-    let identity = ActiveInputIdentity::default();
-    let last = LastMidiHit::default();
+    let fallback_identity = ActiveInputIdentity::default();
+    let identity = runtime.identity.unwrap_or(&fallback_identity);
+    let fallback_last = LastMidiHit::default();
+    let last = runtime.last_midi_hit.unwrap_or(&fallback_last);
     rows_with_context(
         page,
-        &PageContext::without_library(draft, access, readiness, &identity, false, &last),
+        &PageContext {
+            draft,
+            access,
+            readiness,
+            identity,
+            midi_connected: runtime.midi_connected.is_some_and(|connected| connected.0),
+            last_midi_hit: last,
+            song_db: runtime.song_db,
+            ports: runtime.ports.map_or(&[], |ports| ports.0.as_slice()),
+            identity_available: runtime.identity.is_some(),
+            midi_status_available: runtime.midi_connected.is_some(),
+            last_midi_hit_available: runtime.last_midi_hit.is_some(),
+            ports_available: runtime.ports.is_some(),
+        },
     )
 }
 
 /// Build the rows currently backed by real application data.
 pub fn rows(page: SettingsPage, readiness: &InputReadiness) -> Vec<SettingsRow> {
     if page == SettingsPage::Controls {
-        return runtime_rows(page, readiness, None, None);
+        return runtime_rows(page, readiness, None, None, PageRuntime::default());
     }
     setup_rows(page, readiness)
 }

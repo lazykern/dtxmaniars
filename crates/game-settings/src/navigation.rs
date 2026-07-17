@@ -234,6 +234,7 @@ pub fn consume_settings_navigation(
     readiness: Option<Res<dtx_input::InputReadiness>>,
     mut draft: Option<ResMut<crate::draft::SettingsDraft>>,
     access: Option<Res<crate::session::SettingsAccess>>,
+    runtime: crate::pages::PageRuntimeSignals,
     mut snapshot: ResMut<SettingsEditSnapshot>,
     mut previews: MessageWriter<PreviewChanged>,
     mut exits: MessageWriter<crate::exit::SettingsExitRequest>,
@@ -253,8 +254,13 @@ pub fn consume_settings_navigation(
         if !settings_owns_input {
             continue;
         }
-        let rows =
-            crate::pages::runtime_rows(state.page, readiness, draft.as_deref(), access.as_deref());
+        let rows = crate::pages::runtime_rows(
+            state.page,
+            readiness,
+            draft.as_deref(),
+            access.as_deref(),
+            runtime.view(),
+        );
         let effect = reduce_navigation(&mut state, &rows, *action);
         if effect == SettingsNavEffect::ExitHome {
             exits.write(crate::exit::SettingsExitRequest(
