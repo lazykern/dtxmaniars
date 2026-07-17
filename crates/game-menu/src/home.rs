@@ -4,7 +4,7 @@ use dtx_ui::widget::nav_legend::{
     MouseGesture, PromptAction, PromptBarBundle, PromptSpec, PromptTrigger,
 };
 use dtx_ui::widget::stage_background::spawn_stage_background;
-use dtx_ui::{Notification, NotificationQueue, Theme, ThemeResource};
+use dtx_ui::{Theme, ThemeResource};
 use game_shell::{
     AppState, MouseIntent, NavAction, SystemVerb, TransitionRequest, despawn_stage,
     request_transition,
@@ -365,28 +365,11 @@ fn emit_home_command(command: HomeCommand, commands: &mut MessageWriter<HomeComm
 fn execute_home_commands(
     mut commands: MessageReader<HomeCommand>,
     mut requests: MessageWriter<TransitionRequest>,
-    mut db: ResMut<dtx_library::SongDb>,
-    mut pending: ResMut<game_shell::PendingCustomizeTab>,
-    mut session: ResMut<game_shell::EditorSession>,
-    mut selected: ResMut<crate::song_select::SelectedSong>,
-    mut notifications: ResMut<NotificationQueue>,
 ) {
     for command in commands.read() {
         match command {
             HomeCommand::Play => request_transition(&mut requests, AppState::SongSelect),
-            HomeCommand::Settings => {
-                if !crate::title::request_gameplay_settings(
-                    &mut db,
-                    &mut pending,
-                    &mut session,
-                    &mut selected,
-                    &mut requests,
-                ) {
-                    notifications.push(Notification::warning(
-                        "Settings needs at least one available chart",
-                    ));
-                }
-            }
+            HomeCommand::Settings => request_transition(&mut requests, AppState::Settings),
             HomeCommand::Exit => request_transition(&mut requests, AppState::End),
             HomeCommand::None => {}
         }
@@ -601,6 +584,34 @@ mod tests {
     }
 
     #[test]
+    fn settings_requests_chart_independent_settings_without_mutating_editor_state() {
+        let mut world = World::new();
+        world.init_resource::<Messages<HomeCommand>>();
+        world.init_resource::<Messages<TransitionRequest>>();
+        world.init_resource::<dtx_library::SongDb>();
+        world.insert_resource(game_shell::EditorSession(false));
+        world.insert_resource(game_shell::PendingCustomizeTab(None));
+        world.insert_resource(crate::song_select::SelectedSong(None));
+        world
+            .resource_mut::<Messages<HomeCommand>>()
+            .write(HomeCommand::Settings);
+
+        world
+            .run_system_once(execute_home_commands)
+            .expect("Home command execution succeeds");
+
+        let requests = world
+            .resource_mut::<Messages<TransitionRequest>>()
+            .drain()
+            .map(|request| request.0)
+            .collect::<Vec<_>>();
+        assert_eq!(requests, vec![AppState::Settings]);
+        assert!(!world.resource::<game_shell::EditorSession>().0);
+        assert_eq!(world.resource::<game_shell::PendingCustomizeTab>().0, None);
+        assert_eq!(world.resource::<crate::song_select::SelectedSong>().0, None);
+    }
+
+    #[test]
     fn home_pointer_press_emits_one_mouse_intent_without_changing_the_command() {
         let mut world = World::new();
         world.init_resource::<HomeState>();
@@ -659,11 +670,6 @@ mod tests {
             .add_message::<MouseIntent>()
             .add_message::<TransitionRequest>()
             .init_resource::<ButtonInput<KeyCode>>()
-            .init_resource::<dtx_library::SongDb>()
-            .init_resource::<game_shell::PendingCustomizeTab>()
-            .init_resource::<game_shell::EditorSession>()
-            .init_resource::<crate::song_select::SelectedSong>()
-            .init_resource::<NotificationQueue>()
             .init_resource::<ThemeResource>();
         plugin(&mut app);
         app.world_mut()

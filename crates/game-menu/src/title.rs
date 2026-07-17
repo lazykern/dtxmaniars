@@ -1,11 +1,11 @@
-//! Shared entry adapter for the existing Customize/Settings route.
+//! Temporary Song Select adapter for the chart-backed legacy settings editor.
 
 use std::path::PathBuf;
 
 use bevy::prelude::*;
 use game_shell::{AppState, CustomizeTab, TransitionRequest, request_transition};
 
-/// Enter the existing Gameplay Settings route without duplicating its setup.
+/// Enter the legacy editor from Song Select without duplicating its setup.
 ///
 /// The editor still needs a chart-backed Performance session, so use the
 /// configured `gameplay.last_played` when it remains valid and otherwise pick
