@@ -21,10 +21,6 @@ pub struct PageContext<'a> {
     pub last_midi_hit: &'a LastMidiHit,
     pub song_db: Option<&'a dtx_library::SongDb>,
     pub ports: &'a [String],
-    pub identity_available: bool,
-    pub midi_status_available: bool,
-    pub last_midi_hit_available: bool,
-    pub ports_available: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -65,10 +61,6 @@ impl PageRuntimeSignals<'_> {
                 .as_ref()
                 .is_some_and(|value| value.is_changed())
             || self
-                .last_midi_hit
-                .as_ref()
-                .is_some_and(|value| value.is_changed())
-            || self
                 .song_db
                 .as_ref()
                 .is_some_and(|value| value.is_changed())
@@ -94,10 +86,6 @@ impl<'a> PageContext<'a> {
             last_midi_hit,
             song_db: None,
             ports: &[],
-            identity_available: true,
-            midi_status_available: true,
-            last_midi_hit_available: true,
-            ports_available: false,
         }
     }
 }
@@ -158,10 +146,6 @@ pub fn runtime_rows(
             last_midi_hit: last,
             song_db: runtime.song_db,
             ports: runtime.ports.map_or(&[], |ports| ports.0.as_slice()),
-            identity_available: runtime.identity.is_some(),
-            midi_status_available: runtime.midi_connected.is_some(),
-            last_midi_hit_available: runtime.last_midi_hit.is_some(),
-            ports_available: runtime.ports.is_some(),
         },
     )
 }

@@ -325,11 +325,16 @@ fn raw_profile_keyboard(
                 Some(ProfileWorkflowMode::Create | ProfileWorkflowMode::Rename)
             ) =>
             {
-                if let Key::Character(text) = &event.logical_key {
-                    if !text.chars().any(char::is_control) {
-                        workflow.input.push_str(text);
-                        workflow.error = None;
+                let text = match &event.logical_key {
+                    Key::Character(text) if !text.chars().any(char::is_control) => {
+                        Some(text.as_str())
                     }
+                    Key::Space => Some(" "),
+                    _ => None,
+                };
+                if let Some(text) = text {
+                    workflow.input.push_str(text);
+                    workflow.error = None;
                 }
             }
             _ => {}
@@ -533,7 +538,8 @@ pub fn rows(context: &PageContext<'_>) -> Vec<SettingsRow> {
             .find_map(|key| {
                 keyboard.key_owners(*key).into_iter().next().map(|owner| {
                     format!(
-                        "{key:?}: {} conflicts with {}.",
+                        "{}: {} conflicts with {}.",
+                        dtx_ui::widget::nav_legend::format_key_label(*key),
                         verb.label(),
                         lane_label(owner)
                     )
@@ -567,43 +573,6 @@ pub fn rows(context: &PageContext<'_>) -> Vec<SettingsRow> {
         RowId("controls.mouse-policy"),
         "Mouse policy",
         "Mouse clicks select controls but are never captured as bindings.".into(),
-    ));
-    let identity = if context.identity_available {
-        format!(
-            "Keyboard profile {}; MIDI profile {}",
-            context.identity.keyboard_profile, context.identity.midi_profile
-        )
-    } else {
-        "input identity unavailable".into()
-    };
-    let connected = if context.midi_status_available {
-        format!("connected {}", context.midi_connected)
-    } else {
-        "MIDI connection status unavailable".into()
-    };
-    let last_hit = if !context.last_midi_hit_available {
-        "MIDI hit status unavailable".into()
-    } else {
-        context.last_midi_hit.at.map_or_else(
-            || "no MIDI hit observed".into(),
-            |_| format!("last MIDI note {}", context.last_midi_hit.note),
-        )
-    };
-    let songs = context.song_db.map_or_else(
-        || "song library unavailable".into(),
-        |songs| format!("{} songs", songs.len()),
-    );
-    let ports = if !context.ports_available {
-        "MIDI port list unavailable".into()
-    } else if context.ports.is_empty() {
-        "no enumerated MIDI ports".into()
-    } else {
-        format!("ports {}", context.ports.join(", "))
-    };
-    rows.push(status(
-        RowId("controls.runtime-context"),
-        "Runtime input context",
-        format!("{identity}; {connected}; {last_hit}; {songs}; {ports}.",),
     ));
     rows
 }
@@ -678,7 +647,7 @@ fn format_keys(keys: &[dtx_input::KeyCode]) -> String {
         "Unbound".into()
     } else {
         keys.iter()
-            .map(|key| format!("{key:?}"))
+            .map(|key| dtx_ui::widget::nav_legend::format_key_label(*key))
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -864,7 +833,7 @@ mod tests {
     }
 
     #[test]
-    fn live_system_conflict_names_source_verb_and_lane_owner() {
+    fn live_system_conflict_uses_human_source_label_and_names_verb_and_lane_owner() {
         let mut draft = fixture_draft();
         apply_keyboard_profile_action(&mut draft, KeyboardProfileAction::Duplicate)
             .expect("editable profile");
@@ -891,7 +860,8 @@ mod tests {
             .iter()
             .find(|row| row.id == RowId("controls.system.pause"))
             .expect("Pause row");
-        assert!(pause.description.contains("KeyQ"));
+        assert!(pause.description.contains("Q"));
+        assert!(!pause.description.contains("KeyQ"));
         assert!(pause.description.contains("Pause"));
         assert!(pause.description.contains("Snare"));
         let confirm = rows
@@ -903,62 +873,64 @@ mod tests {
             .contains("sharing with gameplay lanes is allowed"));
     }
 
-    #[derive(Resource, Default)]
-    struct RuntimeRowProbe(String);
+    #[derive(Resource, Default, Debug, PartialEq, Eq)]
+    struct RuntimeContextProbe {
+        keyboard_profile: Option<String>,
+        midi_profile: Option<String>,
+        connected: Option<bool>,
+        last_note: Option<u8>,
+        song_count: Option<usize>,
+        ports: Option<Vec<String>>,
+    }
 
-    fn probe_runtime_rows(
+    fn probe_runtime_context(
         runtime: crate::pages::PageRuntimeSignals,
-        draft: Res<SettingsDraft>,
-        access: Res<SettingsAccess>,
-        readiness: Res<InputReadiness>,
-        mut probe: ResMut<RuntimeRowProbe>,
+        mut probe: ResMut<RuntimeContextProbe>,
     ) {
-        probe.0 = crate::pages::runtime_rows(
-            crate::model::SettingsPage::Controls,
-            &readiness,
-            Some(&draft),
-            Some(&access),
-            runtime.view(),
-        )
-        .into_iter()
-        .find(|row| row.id == RowId("controls.runtime-context"))
-        .map(|row| row.description)
-        .unwrap_or_default();
+        let runtime = runtime.view();
+        probe.keyboard_profile = runtime
+            .identity
+            .map(|identity| identity.keyboard_profile.clone());
+        probe.midi_profile = runtime
+            .identity
+            .map(|identity| identity.midi_profile.clone());
+        probe.connected = runtime.midi_connected.map(|connected| connected.0);
+        probe.last_note = runtime.last_midi_hit.map(|hit| hit.note);
+        probe.song_count = runtime.song_db.map(dtx_library::SongDb::len);
+        probe.ports = runtime.ports.map(|ports| ports.0.clone());
     }
 
     #[test]
-    fn system_param_threads_actual_optional_runtime_resources_into_rows() {
+    fn system_param_threads_actual_optional_runtime_resources_to_a_test_consumer() {
         let mut app = App::new();
-        app.insert_resource(fixture_draft())
-            .insert_resource(SettingsAccess {
-                keyboard: RegistryAccess::Writable,
-                midi: RegistryAccess::Writable,
-            })
-            .init_resource::<InputReadiness>()
-            .insert_resource(ActiveInputIdentity {
-                keyboard_profile: "Actual Keyboard".into(),
-                midi_profile: "Actual Kit".into(),
-                configured_midi_port: Some("Configured".into()),
-                connected_midi_port: Some("Live Port".into()),
-            })
-            .insert_resource(dtx_input::MidiConnected(true))
-            .insert_resource(LastMidiHit {
-                note: 77,
-                at: Some(Instant::now()),
-                ..default()
-            })
-            .insert_resource(dtx_library::SongDb::default())
-            .insert_resource(crate::model::AvailableMidiPorts(vec!["Live Port".into()]))
-            .init_resource::<RuntimeRowProbe>()
-            .add_systems(Update, probe_runtime_rows);
+        app.insert_resource(ActiveInputIdentity {
+            keyboard_profile: "Actual Keyboard".into(),
+            midi_profile: "Actual Kit".into(),
+            configured_midi_port: Some("Configured".into()),
+            connected_midi_port: Some("Live Port".into()),
+        })
+        .insert_resource(dtx_input::MidiConnected(true))
+        .insert_resource(LastMidiHit {
+            note: 77,
+            at: Some(Instant::now()),
+            ..default()
+        })
+        .insert_resource(dtx_library::SongDb::default())
+        .insert_resource(crate::model::AvailableMidiPorts(vec!["Live Port".into()]))
+        .init_resource::<RuntimeContextProbe>()
+        .add_systems(Update, probe_runtime_context);
         app.update();
-        let evidence = &app.world().resource::<RuntimeRowProbe>().0;
-        assert!(evidence.contains("Actual Keyboard"));
-        assert!(evidence.contains("Actual Kit"));
-        assert!(evidence.contains("connected true"));
-        assert!(evidence.contains("note 77"));
-        assert!(evidence.contains("0 songs"));
-        assert!(evidence.contains("Live Port"));
+        assert_eq!(
+            *app.world().resource::<RuntimeContextProbe>(),
+            RuntimeContextProbe {
+                keyboard_profile: Some("Actual Keyboard".into()),
+                midi_profile: Some("Actual Kit".into()),
+                connected: Some(true),
+                last_note: Some(77),
+                song_count: Some(0),
+                ports: Some(vec!["Live Port".into()]),
+            }
+        );
     }
 
     #[test]
@@ -1202,6 +1174,8 @@ mod tests {
         );
         clear_profile_input(&mut app);
         type_text(&mut app, "Studio");
+        press_key(&mut app, dtx_input::KeyCode::Space, Key::Space);
+        type_text(&mut app, "Kit");
         press_key(&mut app, dtx_input::KeyCode::Enter, Key::Enter);
         assert_eq!(
             app.world()
@@ -1209,7 +1183,7 @@ mod tests {
                 .keyboard_registry
                 .draft
                 .active,
-            "Studio"
+            "Studio Kit"
         );
 
         app.world_mut()
