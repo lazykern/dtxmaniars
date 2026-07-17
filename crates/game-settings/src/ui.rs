@@ -641,6 +641,7 @@ fn pointer_input(
     access: Option<Res<crate::session::SettingsAccess>>,
     mut profile_actions: Option<MessageWriter<crate::pages::controls::ActivateProfileRow>>,
     mut kit_actions: Option<MessageWriter<crate::kit::ActivateKitRow>>,
+    mut library_actions: Option<MessageWriter<crate::pages::library::ActivateLibraryRow>>,
     runtime: crate::pages::PageRuntimeSignals,
 ) {
     if let Some(stack) = stack {
@@ -769,6 +770,11 @@ fn pointer_input(
             {
                 if let Some(kit_actions) = kit_actions.as_mut() {
                     kit_actions.write(crate::kit::ActivateKitRow(binding_row.id));
+                }
+            }
+            if let Some(action) = crate::pages::library::activation(binding_row) {
+                if let Some(library_actions) = library_actions.as_mut() {
+                    library_actions.write(action);
                 }
             }
         }
@@ -1541,6 +1547,7 @@ pub(super) fn plugin(app: &mut App) {
             )
                 .chain()
                 .after(crate::navigation::consume_settings_navigation)
+                .after(crate::pages::library::LibraryActionSet)
                 .after(crate::persistence::apply_settings_messages)
                 .before(PromptBarUpdateSet)
                 .run_if(in_state(game_shell::AppState::Settings)),
@@ -2088,6 +2095,36 @@ mod tests {
     }
 
     #[test]
+    fn pointer_confirm_emits_the_same_typed_library_activation() {
+        let mut app = App::new();
+        app.insert_resource(SettingsState {
+            page: SettingsPage::Library,
+            focus: SettingsFocus::Rows { index: 2 },
+        })
+        .insert_resource(dtx_library::SongDb {
+            scan_root: Some(std::path::PathBuf::from("/missing/library")),
+            ..Default::default()
+        })
+        .add_message::<MouseIntent>()
+        .add_message::<crate::pages::library::ActivateLibraryRow>()
+        .add_systems(Update, pointer_input);
+        app.world_mut()
+            .spawn((SettingsRowButton(2), Interaction::Pressed));
+
+        app.update();
+
+        assert_eq!(
+            app.world_mut()
+                .resource_mut::<Messages<crate::pages::library::ActivateLibraryRow>>()
+                .drain()
+                .collect::<Vec<_>>(),
+            vec![crate::pages::library::ActivateLibraryRow(RowId(
+                "library.rescan"
+            ))]
+        );
+    }
+
+    #[test]
     fn pressing_guided_row_arms_guide_without_starting_capture() {
         let mut draft = crate::draft::SettingsDraft::from_entries(
             dtx_config::Config::default(),
@@ -2168,7 +2205,11 @@ mod tests {
                 SettingsPage::Kit,
                 Some("kit.throne.navigate-up"),
             ),
-            ("setup.manage-library", SettingsPage::Library, None),
+            (
+                "setup.manage-library",
+                SettingsPage::Library,
+                Some("library.import"),
+            ),
         ] {
             if page == SettingsPage::Kit {
                 crate::pages::kit::apply_midi_profile_action(

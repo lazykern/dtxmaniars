@@ -5,6 +5,7 @@ pub mod audio;
 pub mod controls;
 pub mod gameplay;
 pub mod kit;
+pub mod library;
 pub mod setup;
 pub mod visuals;
 
@@ -70,6 +71,7 @@ pub struct PageRuntime<'a> {
     pub midi_connected: Option<&'a dtx_input::MidiConnected>,
     pub last_midi_hit: Option<&'a LastMidiHit>,
     pub song_db: Option<&'a dtx_library::SongDb>,
+    pub library_state: Option<&'a library::LibraryPageState>,
     pub ports: Option<&'a crate::model::AvailableMidiPorts>,
     pub guided: Option<&'a crate::kit::GuidedThroneState>,
 }
@@ -80,6 +82,7 @@ pub struct PageRuntimeSignals<'w> {
     midi_connected: Option<Res<'w, dtx_input::MidiConnected>>,
     last_midi_hit: Option<Res<'w, LastMidiHit>>,
     song_db: Option<Res<'w, dtx_library::SongDb>>,
+    library_state: Option<Res<'w, library::LibraryPageState>>,
     ports: Option<Res<'w, crate::model::AvailableMidiPorts>>,
     guided: Option<Res<'w, crate::kit::GuidedThroneState>>,
 }
@@ -91,6 +94,7 @@ impl PageRuntimeSignals<'_> {
             midi_connected: self.midi_connected.as_deref(),
             last_midi_hit: self.last_midi_hit.as_deref(),
             song_db: self.song_db.as_deref(),
+            library_state: self.library_state.as_deref(),
             ports: self.ports.as_deref(),
             guided: self.guided.as_deref(),
         }
@@ -106,6 +110,10 @@ impl PageRuntimeSignals<'_> {
                 .is_some_and(|value| value.is_changed())
             || self
                 .song_db
+                .as_ref()
+                .is_some_and(|value| value.is_changed())
+            || self
+                .library_state
                 .as_ref()
                 .is_some_and(|value| value.is_changed())
             || self.ports.as_ref().is_some_and(|value| value.is_changed())
@@ -149,7 +157,9 @@ pub fn rows_with_context(page: SettingsPage, context: &PageContext<'_>) -> Vec<S
         SettingsPage::Audio => audio::rows(context),
         SettingsPage::Gameplay => gameplay::rows(context),
         SettingsPage::Visuals => visuals::rows(context),
-        SettingsPage::Library => Vec::new(),
+        SettingsPage::Library => {
+            library::rows(context.song_db, &library::LibraryPageState::default())
+        }
         SettingsPage::Accessibility => accessibility::rows(context),
     }
 }
@@ -163,6 +173,10 @@ pub fn runtime_rows(
     access: Option<&SettingsAccess>,
     runtime: PageRuntime<'_>,
 ) -> Vec<SettingsRow> {
+    if page == SettingsPage::Library {
+        let fallback = library::LibraryPageState::default();
+        return library::rows(runtime.song_db, runtime.library_state.unwrap_or(&fallback));
+    }
     let fallback_draft;
     let draft = if let Some(draft) = draft {
         draft
@@ -261,6 +275,21 @@ mod tests {
         assert_eq!(
             preview_effect(SettingId::ScrollSpeed),
             crate::model::PreviewEffect::None
+        );
+    }
+
+    #[test]
+    fn library_page_is_available_without_runtime_resources() {
+        let rows = rows(SettingsPage::Library, &InputReadiness::default());
+
+        assert_eq!(
+            rows.iter().map(|row| row.id.0).collect::<Vec<_>>(),
+            [
+                "library.directory",
+                "library.status",
+                "library.rescan",
+                "library.import",
+            ]
         );
     }
 }

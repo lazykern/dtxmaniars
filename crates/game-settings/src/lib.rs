@@ -38,6 +38,7 @@ impl Plugin for GameSettingsPlugin {
             .init_resource::<preview::PreviewVolumeState>()
             .add_message::<persistence::ApplySettings>()
             .add_message::<rows::PreviewChanged>()
+            .add_plugins(pages::library::plugin)
             .add_plugins(navigation::plugin)
             .add_plugins(pages::controls::plugin)
             .add_plugins(kit::plugin)

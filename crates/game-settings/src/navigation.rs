@@ -262,6 +262,7 @@ pub fn consume_settings_navigation(
     mut captures: MessageWriter<crate::capture::BeginBindingCapture>,
     mut profile_actions: MessageWriter<crate::pages::controls::ActivateProfileRow>,
     mut kit_actions: MessageWriter<crate::kit::ActivateKitRow>,
+    mut library_actions: MessageWriter<crate::pages::library::ActivateLibraryRow>,
 ) {
     let fallback = dtx_input::InputReadiness::default();
     let readiness = readiness.as_deref().unwrap_or(&fallback);
@@ -321,6 +322,10 @@ pub fn consume_settings_navigation(
                 if matches!(row.source, crate::model::SettingsRowSource::Action(action) if action.starts_with("kit."))
                 {
                     kit_actions.write(crate::kit::ActivateKitRow(row_id));
+                    continue;
+                }
+                if let Some(action) = crate::pages::library::activation(row) {
+                    library_actions.write(action);
                     continue;
                 }
             }
@@ -655,6 +660,41 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_and_midi_confirm_emit_the_typed_library_activation() {
+        for source in [InputSource::Keyboard, InputSource::MidiKit] {
+            let mut app = navigation_app();
+            app.insert_resource(dtx_library::SongDb {
+                scan_root: Some(std::path::PathBuf::from("/missing/library")),
+                ..Default::default()
+            });
+            app.update();
+            *app.world_mut().resource_mut::<SettingsState>() = SettingsState {
+                page: SettingsPage::Library,
+                focus: SettingsFocus::Rows { index: 2 },
+            };
+            app.update();
+            app.world_mut().write_message(NavAction {
+                verb: SystemVerb::Confirm,
+                source,
+                coarse: false,
+                repeated: false,
+            });
+
+            app.update();
+
+            assert_eq!(
+                app.world_mut()
+                    .resource_mut::<Messages<crate::pages::library::ActivateLibraryRow>>()
+                    .drain()
+                    .collect::<Vec<_>>(),
+                vec![crate::pages::library::ActivateLibraryRow(RowId(
+                    "library.rescan"
+                ))]
+            );
+        }
+    }
+
+    #[test]
     fn plugin_establishes_empty_stack_and_replaces_its_own_top() {
         let mut app = navigation_app();
         app.update();
@@ -808,7 +848,11 @@ mod tests {
                 SettingsPage::Gameplay,
                 Some("gameplay.input-offset"),
             ),
-            ("setup.manage-library", SettingsPage::Library, None),
+            (
+                "setup.manage-library",
+                SettingsPage::Library,
+                Some("library.import"),
+            ),
         ] {
             if page == SettingsPage::Kit {
                 crate::pages::kit::apply_midi_profile_action(

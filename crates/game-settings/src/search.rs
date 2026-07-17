@@ -874,7 +874,7 @@ mod tests {
     #[test]
     fn catalog_indexes_only_semantic_fields_in_stable_page_order() {
         let entries = search_catalog(&dtx_input::InputReadiness::default());
-        assert_eq!(entries.len(), 127);
+        assert_eq!(entries.len(), 131);
         assert!(entries
             .iter()
             .enumerate()
