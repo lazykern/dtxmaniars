@@ -169,7 +169,7 @@ pub struct SongSelectSelection {
     pub search_query: String,
     /// Visible folders after sort + filter (one row per folder).
     pub visible: Vec<SongFolderView>,
-    /// Set by callers (Tab, F5) to trigger `recompute`.
+    /// Set by callers after sort, search, or filter changes to trigger `recompute`.
     pub dirty: bool,
 }
 
@@ -495,9 +495,6 @@ struct SearchText;
 struct SearchBox;
 #[derive(Component)]
 struct SortChipText;
-/// Compact, nonblocking summary of the last song-directory scan.
-#[derive(Component)]
-struct ScanProblemSummary;
 /// Compact state of discovery filters and measured library work.
 #[derive(Component)]
 struct DiscoverySummary;
@@ -579,19 +576,6 @@ fn esc_clears_search_first(query: &str) -> bool {
     !query.is_empty()
 }
 
-fn scan_problem_summary(report: &dtx_library::ScanReport) -> Option<String> {
-    if report.skipped() > 0 {
-        Some(format!("{} charts skipped — see log", report.skipped()))
-    } else if !report.problems.is_empty() {
-        Some(format!(
-            "{} chart warnings — see log",
-            report.problems.len()
-        ))
-    } else {
-        None
-    }
-}
-
 // ===== Plugin =====
 
 pub fn plugin(app: &mut App) {
@@ -650,7 +634,6 @@ pub fn plugin(app: &mut App) {
                     .after(song_select_pointer_input)
                     .before(PromptBarUpdateSet),
                 render_song_select_focus,
-                update_scan_problem_summary,
                 update_discovery_summary,
                 (search_input, render_search_on_change).chain(),
                 wheel_layout_system,
@@ -711,55 +694,26 @@ fn ensure_song_db_loaded(mut db: ResMut<SongDb>) {
     }
 }
 
-/// Keep the small scan status node current after startup, F5, or import scans.
-fn update_scan_problem_summary(
-    db: Res<SongDb>,
-    mut summaries: Query<(&mut Text, &mut Node), With<ScanProblemSummary>>,
-) {
-    if !db.is_changed() {
-        return;
-    }
-    let summary = scan_problem_summary(&db.latest_scan);
-    for (mut text, mut node) in &mut summaries {
-        *text = Text::new(summary.clone().unwrap_or_default());
-        node.display = if summary.is_some() {
-            Display::Flex
-        } else {
-            Display::None
-        };
-    }
-}
-
-fn library_status_text(
+fn discovery_status_text(
     filters: &DiscoveryFilters,
-    report: &dtx_library::ScanReport,
     chart_stats: &ChartStatsMeasurement,
 ) -> String {
     let chart_cost = chart_stats
         .elapsed
         .map(|elapsed| format!(" • chart stats {:.1?}", elapsed))
         .unwrap_or_default();
-    format!(
-        "{} • scan {:.1?}: {} parsed, {} skipped, {} dirs{}",
-        filters.active_description(),
-        report.elapsed,
-        report.parsed(),
-        report.skipped(),
-        report.directories,
-        chart_cost,
-    )
+    format!("{}{}", filters.active_description(), chart_cost,)
 }
 
 fn update_discovery_summary(
     filters: Res<DiscoveryFilters>,
-    db: Res<SongDb>,
     chart_stats: Res<ChartStatsMeasurement>,
     mut summaries: Query<&mut Text, With<DiscoverySummary>>,
 ) {
-    if !filters.is_changed() && !db.is_changed() && !chart_stats.is_changed() {
+    if !filters.is_changed() && !chart_stats.is_changed() {
         return;
     }
-    let text = library_status_text(&filters, &db.latest_scan, &chart_stats);
+    let text = discovery_status_text(&filters, &chart_stats);
     for mut summary in &mut summaries {
         *summary = Text::new(text.clone());
     }
@@ -966,26 +920,6 @@ fn spawn_song_select(
                         });
                     });
 
-                    let summary = scan_problem_summary(&db.latest_scan);
-                    root.spawn((
-                        ScanProblemSummary,
-                        Node {
-                            position_type: PositionType::Absolute,
-                            top: Val::Px(52.0),
-                            right: Val::Px(20.0),
-                            display: if summary.is_some() {
-                                Display::Flex
-                            } else {
-                                Display::None
-                            },
-                            ..default()
-                        },
-                        Text::new(summary.unwrap_or_default()),
-                        Theme::font(11.0),
-                        dtx_ui::SemanticText(dtx_ui::TypographyRole::Hint),
-                        TextColor(t.select_yellow),
-                    ));
-
                     root.spawn((
                         DiscoverySummary,
                         Node {
@@ -994,7 +928,7 @@ fn spawn_song_select(
                             left: Val::Px(20.0),
                             ..default()
                         },
-                        Text::new(library_status_text(&filters, &db.latest_scan, &chart_stats)),
+                        Text::new(discovery_status_text(&filters, &chart_stats)),
                         Theme::font(11.0),
                         dtx_ui::SemanticText(dtx_ui::TypographyRole::Hint),
                         TextColor(t.text_secondary),
@@ -1348,10 +1282,7 @@ fn spawn_wheel_rows(
 
 fn empty_result_text(filters: &DiscoveryFilters) -> String {
     if filters == &DiscoveryFilters::default() {
-        format!(
-            "no songs found — put song folders in {}\npress F5 to rescan, F6 to import an archive, or drop a .zip here",
-            dtx_library::default_song_dir().display()
-        )
+        "No songs found. Open Settings > Library to rescan or import an archive.".into()
     } else {
         format!(
             "no results for {}\npress Ctrl+0 to reset filters, or adjust search",
@@ -1773,7 +1704,6 @@ fn song_select_prompt_spec(focus: SongSelectFocus) -> PromptSpec {
             .with_devices(keyboard),
         PromptAction::new("Sort", [PromptTrigger::Verb(SystemVerb::NextTab)])
             .with_devices(keyboard),
-        PromptAction::new("Rescan", [PromptTrigger::Key(KeyCode::F5)]).with_devices(keyboard),
         PromptAction::new("Back", [PromptTrigger::Verb(SystemVerb::Back)]).with_devices(keyboard),
     ];
     actions.extend(match focus {
@@ -2045,7 +1975,7 @@ fn render_song_select_focus(
     }
 }
 
-/// Raw keyboard affordances with no pad equivalent: sort, customize, rescan.
+/// Raw keyboard affordances with no pad equivalent: customize and filters.
 fn song_select_hotkeys(
     keys: Res<ButtonInput<KeyCode>>,
     ready: Res<crate::song_ready::SongReadyState>,
@@ -2064,21 +1994,6 @@ fn song_select_hotkeys(
         return;
     }
     let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
-    if keys.just_pressed(KeyCode::F5) {
-        if let Err(e) = db.rescan(&default_song_dir()) {
-            warn!("SongSelect: refresh failed: {}", e);
-        } else {
-            let report = &db.latest_scan;
-            info!(
-                "SongSelect: rescan {:.2?}: {} parsed, {} skipped, {} directories",
-                report.elapsed,
-                report.parsed(),
-                report.skipped(),
-                report.directories
-            );
-        }
-        return;
-    }
     if ctrl && keys.just_pressed(KeyCode::Digit0) {
         filters.reset();
         selection_state.dirty = true;
@@ -2547,9 +2462,7 @@ fn recompute_visible(
     );
 }
 
-/// On Update: re-run recompute when the dirty flag is set (Tab cycles
-/// sort mode, future search-input wiring) or `db.songs` was mutated
-/// (F5 rescan).
+/// On Update: re-run recompute when filters change or `db.songs` is mutated.
 fn maybe_recompute_visible(
     mut sel: ResMut<SongSelectSelection>,
     db: Res<SongDb>,
@@ -2637,13 +2550,13 @@ mod tests {
         ));
         assert!(has_trigger(
             &spec,
-            PromptTrigger::Key(KeyCode::F5),
-            "Rescan"
-        ));
-        assert!(has_trigger(
-            &spec,
             PromptTrigger::Verb(SystemVerb::NextTab),
             "Sort"
+        ));
+        assert!(!has_trigger(
+            &spec,
+            PromptTrigger::Key(KeyCode::F5),
+            "Rescan"
         ));
     }
 
@@ -2804,46 +2717,6 @@ mod tests {
     }
 
     #[test]
-    fn scan_problem_summary_is_hidden_for_a_clean_scan() {
-        assert_eq!(
-            scan_problem_summary(&dtx_library::ScanReport::default()),
-            None
-        );
-    }
-
-    #[test]
-    fn scan_problem_summary_prefers_skipped_chart_count() {
-        let report = dtx_library::ScanReport {
-            discovered: 3,
-            loaded: 2,
-            ..default()
-        };
-        assert_eq!(
-            scan_problem_summary(&report),
-            Some("1 charts skipped — see log".into())
-        );
-    }
-
-    #[test]
-    fn scan_problem_summary_reports_warning_only_scan() {
-        let report = dtx_library::ScanReport {
-            discovered: 1,
-            loaded: 1,
-            problems: vec![dtx_library::ScanProblem {
-                path: "warning.dtx".into(),
-                line: Some(2),
-                kind: dtx_library::ScanProblemKind::ParserWarning,
-                detail: "InvalidRandom".into(),
-            }],
-            ..default()
-        };
-        assert_eq!(
-            scan_problem_summary(&report),
-            Some("1 chart warnings — see log".into())
-        );
-    }
-
-    #[test]
     fn empty_results_name_filters_and_offer_reset() {
         let filters = DiscoveryFilters {
             favorites_only: true,
@@ -2852,6 +2725,14 @@ mod tests {
         let text = empty_result_text(&filters);
         assert!(text.contains("Favorites"));
         assert!(text.contains("Ctrl+0"));
+    }
+
+    #[test]
+    fn empty_library_routes_scan_and_import_to_settings() {
+        assert_eq!(
+            empty_result_text(&DiscoveryFilters::default()),
+            "No songs found. Open Settings > Library to rescan or import an archive."
+        );
     }
 
     #[test]

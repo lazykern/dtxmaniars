@@ -257,10 +257,6 @@ pub fn visible_difficulty_ordinals(count: usize, selected: usize) -> Vec<usize> 
     (start..start + 5).collect()
 }
 
-pub(crate) fn song_ready_closed(state: Res<SongReadyState>) -> bool {
-    state.layer == SongReadyLayer::Closed
-}
-
 #[derive(Component)]
 struct SongReadyEntity;
 
