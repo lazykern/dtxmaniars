@@ -174,6 +174,24 @@ fn move_selection(search: &mut SearchState, result_count: usize, delta: isize) {
     search.selected = (search.selected as isize + delta).rem_euclid(result_count as isize) as usize;
 }
 
+fn focus_search_target(
+    target: SettingsTarget,
+    rows: &[SettingsRow],
+    state: &mut SettingsState,
+    deep_link: &mut SettingsDeepLink,
+) {
+    let target = SettingsTarget {
+        page: target.page,
+        row: resolve_target(target, rows),
+    };
+    state.page = target.page;
+    state.focus = target
+        .row
+        .and_then(|row| rows.iter().position(|candidate| candidate.id == row))
+        .map_or(SettingsFocus::Tabs, |index| SettingsFocus::Rows { index });
+    deep_link.0 = Some(target);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn activate_selected(
     search: &mut SearchState,
@@ -190,17 +208,21 @@ fn activate_selected(
         return false;
     };
     let rows = crate::pages::rows(entry.target.page, readiness);
-    let resolved = resolve_target(entry.target, &rows);
-    let target = SettingsTarget {
-        page: entry.target.page,
-        row: resolved,
-    };
-    state.page = target.page;
-    state.focus = target
-        .row
-        .and_then(|row| rows.iter().position(|candidate| candidate.id == row))
-        .map_or(SettingsFocus::Tabs, |index| SettingsFocus::Rows { index });
-    deep_link.0 = Some(target);
+    activate_selected_with_rows(search, entry, &rows, state, deep_link, stack, raw, dirty)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn activate_selected_with_rows(
+    search: &mut SearchState,
+    entry: &SearchEntry,
+    rows: &[SettingsRow],
+    state: &mut SettingsState,
+    deep_link: &mut SettingsDeepLink,
+    stack: &mut NavContextStack,
+    raw: &mut dtx_input::RawInputOwned,
+    dirty: Option<&crate::exit::DirtyExitModal>,
+) -> bool {
+    focus_search_target(entry.target, rows, state, deep_link);
     close_search(search, stack, raw, dirty);
     true
 }
@@ -305,30 +327,58 @@ fn midi_navigation(
         {
             continue;
         }
-        match action.verb {
-            SystemVerb::NavigateDown => {
-                let count = rank_search(&search.query, &catalog).len();
-                move_selection(&mut search, count, 1);
-            }
-            SystemVerb::NavigateUp => {
-                let count = rank_search(&search.query, &catalog).len();
-                move_selection(&mut search, count, -1);
-            }
-            SystemVerb::Confirm => {
-                activate_selected(
-                    &mut search,
-                    &catalog,
-                    readiness,
-                    &mut settings,
-                    &mut deep_link,
-                    &mut stack,
-                    &mut raw,
-                    dirty.as_deref(),
+        let ranked = rank_search(&search.query, &catalog);
+        let selected = ranked.get(search.selected).copied();
+        let activation_rows = selected
+            .map(|entry| crate::pages::rows(entry.target.page, readiness))
+            .unwrap_or_default();
+        apply_midi_search_verb(
+            action.verb,
+            selected,
+            ranked.len(),
+            &activation_rows,
+            &mut search,
+            &mut settings,
+            &mut deep_link,
+            &mut stack,
+            &mut raw,
+            dirty.as_deref(),
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_midi_search_verb(
+    verb: SystemVerb,
+    selected: Option<&SearchEntry>,
+    result_count: usize,
+    activation_rows: &[SettingsRow],
+    search: &mut SearchState,
+    settings: &mut SettingsState,
+    deep_link: &mut SettingsDeepLink,
+    stack: &mut NavContextStack,
+    raw: &mut dtx_input::RawInputOwned,
+    dirty: Option<&crate::exit::DirtyExitModal>,
+) {
+    match verb {
+        SystemVerb::NavigateDown => move_selection(search, result_count, 1),
+        SystemVerb::NavigateUp => move_selection(search, result_count, -1),
+        SystemVerb::Confirm => {
+            if let Some(entry) = selected {
+                activate_selected_with_rows(
+                    search,
+                    entry,
+                    activation_rows,
+                    settings,
+                    deep_link,
+                    stack,
+                    raw,
+                    dirty,
                 );
             }
-            SystemVerb::Back => close_search(&mut search, &mut stack, &mut raw, dirty.as_deref()),
-            _ => {}
         }
+        SystemVerb::Back => close_search(search, stack, raw, dirty),
+        _ => {}
     }
 }
 
@@ -562,8 +612,7 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(
             Update,
             midi_navigation
-                .after(NavRouterSet)
-                .before(crate::navigation::consume_settings_navigation)
+                .after(crate::navigation::consume_settings_navigation)
                 .run_if(in_state(game_shell::AppState::Settings)),
         )
         .add_systems(
@@ -589,6 +638,40 @@ mod tests {
     use crate::model::{RowId, SettingsPage, SettingsTarget};
 
     use super::*;
+
+    #[derive(Resource, Default)]
+    struct UnderlyingFallthroughs(usize);
+
+    #[derive(Message)]
+    struct ExtraUnderlyingAction;
+
+    fn enabled_underlying_row_probe(
+        mut actions: MessageReader<NavAction>,
+        stack: Res<NavContextStack>,
+        mut fallthroughs: ResMut<UnderlyingFallthroughs>,
+        mut extras: MessageWriter<ExtraUnderlyingAction>,
+    ) {
+        let mut row = SettingsRow::action(RowId("kit.enabled-choice"), "Enabled choice");
+        row.kind = crate::model::SettingsRowKind::Choice;
+        let rows = [row];
+        let mut underlying = SettingsState {
+            page: SettingsPage::Kit,
+            focus: SettingsFocus::Rows { index: 0 },
+        };
+        for action in actions.read() {
+            if !matches!(
+                stack.top(),
+                Some(
+                    NavContext::SettingsTabs | NavContext::SettingsRows | NavContext::SettingsEdit
+                )
+            ) {
+                continue;
+            }
+            fallthroughs.0 += 1;
+            let _ = crate::navigation::reduce_navigation(&mut underlying, &rows, *action);
+            extras.write(ExtraUnderlyingAction);
+        }
+    }
 
     fn fixture_catalog() -> Vec<SearchEntry> {
         vec![
@@ -646,6 +729,18 @@ mod tests {
         app.world_mut()
             .resource_mut::<NavContextStack>()
             .push(NavContext::SettingsTabs);
+        app
+    }
+
+    fn full_test_app() -> App {
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .insert_state(game_shell::AppState::Settings)
+            .init_resource::<NavContextStack>()
+            .add_message::<NavAction>()
+            .add_message::<game_shell::TransitionRequest>()
+            .add_plugins(crate::GameSettingsPlugin);
+        app.update();
         app
     }
 
@@ -891,5 +986,121 @@ mod tests {
         assert!(!search.open);
         assert!(!raw.0);
         assert_eq!(stack.top(), Some(NavContext::ModalDialog));
+    }
+
+    #[test]
+    fn midi_confirm_on_enabled_result_closes_search_and_focuses_without_edit_or_invoke() {
+        let mut row = SettingsRow::action(RowId("kit.port"), "Port");
+        row.kind = crate::model::SettingsRowKind::Choice;
+        let rows = [row];
+        let mut state = SettingsState::default();
+        let mut deep_link = SettingsDeepLink::default();
+        let catalog = fixture_catalog();
+        let selected = rank_search("kit port", &catalog)[0];
+        let mut search = SearchState {
+            open: true,
+            query: "kit port".into(),
+            selected: 0,
+        };
+        let mut stack = NavContextStack::default();
+        stack.push(NavContext::SettingsRows);
+        stack.push(NavContext::ModalDialog);
+        let mut raw = dtx_input::RawInputOwned(true);
+
+        apply_midi_search_verb(
+            SystemVerb::Confirm,
+            Some(selected),
+            1,
+            &rows,
+            &mut search,
+            &mut state,
+            &mut deep_link,
+            &mut stack,
+            &mut raw,
+            None,
+        );
+
+        assert!(!search.open);
+        assert!(!raw.0);
+        assert_eq!(stack.top(), Some(NavContext::SettingsRows));
+        assert_eq!(state.page, SettingsPage::Kit);
+        assert_eq!(state.focus, SettingsFocus::Rows { index: 0 });
+        assert_eq!(
+            deep_link.0,
+            Some(SettingsTarget::row(SettingsPage::Kit, "kit.port"))
+        );
+    }
+
+    #[test]
+    fn midi_confirm_cannot_reach_the_underlying_enabled_row_window() {
+        let mut app = full_test_app();
+        app.init_resource::<UnderlyingFallthroughs>()
+            .add_message::<ExtraUnderlyingAction>()
+            .add_systems(
+                Update,
+                enabled_underlying_row_probe
+                    .after(crate::navigation::consume_settings_navigation)
+                    .before(midi_navigation),
+            );
+        press_logical(&mut app, Key::Space);
+
+        midi_action(&mut app, SystemVerb::Confirm);
+
+        assert!(!app.world().resource::<SearchState>().open);
+        assert_eq!(app.world().resource::<UnderlyingFallthroughs>().0, 0);
+        assert_eq!(
+            app.world()
+                .resource::<Messages<ExtraUnderlyingAction>>()
+                .iter_current_update_messages()
+                .count(),
+            0,
+            "Confirm must focus the search result without beginning edit or invoking underneath"
+        );
+    }
+
+    #[test]
+    fn midi_back_closes_only_search_without_falling_through_or_replaying() {
+        let mut app = full_test_app();
+        app.world_mut().resource_mut::<SettingsState>().page = SettingsPage::Kit;
+        let before = app.world().resource::<SettingsState>().focus;
+        press_logical(&mut app, Key::Space);
+
+        midi_action(&mut app, SystemVerb::Back);
+
+        assert!(!app.world().resource::<SearchState>().open);
+        assert_eq!(
+            app.world().resource::<SettingsState>().page,
+            SettingsPage::Kit
+        );
+        assert_eq!(app.world().resource::<SettingsState>().focus, before);
+        assert_eq!(
+            app.world()
+                .resource::<Messages<crate::exit::SettingsExitRequest>>()
+                .iter_current_update_messages()
+                .count(),
+            0
+        );
+        assert_eq!(
+            app.world()
+                .resource::<Messages<game_shell::TransitionRequest>>()
+                .iter_current_update_messages()
+                .count(),
+            0
+        );
+
+        app.update();
+        assert_eq!(
+            app.world()
+                .resource::<Messages<crate::exit::SettingsExitRequest>>()
+                .iter_current_update_messages()
+                .count(),
+            0,
+            "the drained Back action must not replay on an idle frame"
+        );
+        assert_eq!(
+            app.world().resource::<SettingsState>().page,
+            SettingsPage::Kit
+        );
+        assert_eq!(app.world().resource::<SettingsState>().focus, before);
     }
 }
