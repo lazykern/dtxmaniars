@@ -10,6 +10,23 @@ use dtx_input::{MidiGameplay, ThroneStatus};
 
 pub fn rows(context: &PageContext<'_>) -> Vec<SettingsRow> {
     let midi = context.draft.active_midi_draft().unwrap_or_default();
+    let configured_port = midi.port.as_deref().filter(|port| !port.is_empty());
+    let actual_port = context.identity.connected_midi_port.as_deref();
+    let port_description = match (configured_port, actual_port) {
+        (Some(configured), Some(actual))
+            if dtx_input::midi::configured_port_matches(configured, actual) =>
+        {
+            format!("Configured port {configured} is connected as {actual}.")
+        }
+        (Some(configured), Some(actual)) => format!(
+            "Configured port {configured} is not connected; actual connected port: {actual}."
+        ),
+        (Some(configured), None) => format!("Configured port {configured} is not connected."),
+        (None, Some(actual)) => {
+            format!("No draft port is configured; actual connected port: {actual}.")
+        }
+        (None, None) => "No draft port is configured and no MIDI port is connected.".into(),
+    };
     let library_value = context.song_db.map_or_else(
         || "No song database loaded".into(),
         |db| format!("{} charts", db.len()),
@@ -65,12 +82,8 @@ pub fn rows(context: &PageContext<'_>) -> Vec<SettingsRow> {
         status(
             RowId("setup.midi-port"),
             "MIDI port",
-            midi.port.as_deref().unwrap_or("None"),
-            if context.midi_connected {
-                "Configured port is connected."
-            } else {
-                "Configured port is not connected."
-            },
+            configured_port.unwrap_or("None"),
+            &port_description,
         ),
         status(
             RowId("setup.input-offset"),
@@ -362,7 +375,7 @@ mod tests {
             },
         };
         let readiness = InputReadiness::default();
-        let identity = ActiveInputIdentity::default();
+        let mut identity = ActiveInputIdentity::default();
         let last = LastMidiHit::default();
         let db = SongDb {
             songs: vec![dtx_library::SongInfo {
@@ -398,7 +411,7 @@ mod tests {
         assert_eq!(value(&disconnected, "setup.midi-port"), "Stage Interface");
         assert_eq!(
             description(&disconnected, "setup.midi-port"),
-            "Configured port is not connected."
+            "Configured port Stage Interface is not connected."
         );
         assert_eq!(value(&disconnected, "setup.library"), "1 charts");
         let library = description(&disconnected, "setup.library");
@@ -411,6 +424,7 @@ mod tests {
         assert!(description(&disconnected, "setup.warning.midi-registry")
             .contains("/config/midi-profiles.toml: invalid registry"));
 
+        identity.connected_midi_port = Some("Stage Interface".into());
         let connected = super::rows(&PageContext {
             midi_connected: true,
             ..PageContext {
@@ -427,7 +441,50 @@ mod tests {
         });
         assert_eq!(
             description(&connected, "setup.midi-port"),
-            "Configured port is connected."
+            "Configured port Stage Interface is connected as Stage Interface."
         );
+    }
+
+    #[test]
+    fn setup_names_draft_configured_and_actual_connected_ports_truthfully() {
+        let mut draft =
+            SettingsDraft::from_entries(Config::default(), keyboard_registry(), midi_registry());
+        super::super::kit::apply_midi_profile_action(
+            &mut draft,
+            super::super::kit::MidiProfileAction::Duplicate,
+        )
+        .expect("editable MIDI profile");
+        let active = draft.midi_registry.draft.active.clone();
+        draft
+            .midi_registry
+            .draft
+            .profiles
+            .get_mut(&active)
+            .expect("profile")
+            .port = Some("Draft B".into());
+        let access = SettingsAccess {
+            keyboard: RegistryAccess::Writable,
+            midi: RegistryAccess::Writable,
+        };
+        let readiness = InputReadiness::default();
+        let mut identity = ActiveInputIdentity {
+            connected_midi_port: Some("Committed A".into()),
+            ..Default::default()
+        };
+        let last = LastMidiHit::default();
+
+        let rows = super::rows(&PageContext::without_library(
+            &draft, &access, &readiness, &identity, true, &last,
+        ));
+        assert_eq!(value(&rows, "setup.midi-port"), "Draft B");
+        let copy = description(&rows, "setup.midi-port");
+        assert!(copy.contains("Draft B") && copy.contains("Committed A"));
+        assert!(!copy.contains("is connected"));
+
+        identity.connected_midi_port = Some("Draft B".into());
+        let rows = super::rows(&PageContext::without_library(
+            &draft, &access, &readiness, &identity, false, &last,
+        ));
+        assert!(description(&rows, "setup.midi-port").contains("is connected"));
     }
 }

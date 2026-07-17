@@ -680,6 +680,31 @@ fn pointer_input(
             access.as_deref(),
             runtime.view(),
         );
+        if let Some(target) = current_rows.get(row.0).and_then(|candidate| {
+            (candidate.availability == RowAvailability::Enabled)
+                .then_some(candidate.source)
+                .and_then(|source| match source {
+                    crate::model::SettingsRowSource::Navigation(target) => Some(target),
+                    _ => None,
+                })
+        }) {
+            let target_rows = crate::pages::runtime_rows(
+                target.page,
+                readiness,
+                draft.as_deref(),
+                access.as_deref(),
+                runtime.view(),
+            );
+            if let Some(deep_link) = deep_link.as_deref_mut() {
+                crate::navigation::focus_settings_target(
+                    &mut state,
+                    deep_link,
+                    target,
+                    &target_rows,
+                );
+            }
+            continue;
+        }
         if let Some(binding_row) = current_rows
             .get(row.0)
             .filter(|candidate| candidate.availability == RowAvailability::Enabled)
@@ -2089,6 +2114,72 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    #[test]
+    fn pointer_setup_links_focus_live_kit_target_and_stale_library_fallback() {
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .insert_state(game_shell::AppState::Settings)
+            .init_resource::<game_shell::NavContextStack>()
+            .add_message::<game_shell::NavAction>()
+            .add_message::<game_shell::TransitionRequest>()
+            .add_plugins(crate::GameSettingsPlugin);
+        app.update();
+
+        for (setup_row, page, expected_row) in [
+            (
+                "setup.complete-throne",
+                SettingsPage::Kit,
+                Some("kit.throne.navigate-up"),
+            ),
+            ("setup.manage-library", SettingsPage::Library, None),
+        ] {
+            if page == SettingsPage::Kit {
+                crate::pages::kit::apply_midi_profile_action(
+                    &mut app
+                        .world_mut()
+                        .resource_mut::<crate::draft::SettingsDraft>(),
+                    crate::pages::kit::MidiProfileAction::Duplicate,
+                )
+                .expect("editable Kit target");
+            }
+            let setup_rows =
+                crate::pages::rows(SettingsPage::Setup, &dtx_input::InputReadiness::default());
+            let setup_index = setup_rows
+                .iter()
+                .position(|row| row.id == RowId(setup_row))
+                .expect("Setup link");
+            {
+                let mut state = app.world_mut().resource_mut::<SettingsState>();
+                state.page = SettingsPage::Setup;
+                state.focus = SettingsFocus::Rows { index: setup_index };
+            }
+            app.update();
+            app.world_mut()
+                .spawn((SettingsRowButton(setup_index), Interaction::Pressed));
+            app.update();
+
+            let state = app.world().resource::<SettingsState>();
+            assert_eq!(state.page, page);
+            match expected_row {
+                Some(expected_row) => {
+                    let target_rows =
+                        crate::pages::rows(page, &dtx_input::InputReadiness::default());
+                    let expected_index = target_rows
+                        .iter()
+                        .position(|row| row.id == RowId(expected_row))
+                        .expect("live target row");
+                    assert_eq!(
+                        state.focus,
+                        SettingsFocus::Rows {
+                            index: expected_index
+                        }
+                    );
+                }
+                None => assert_eq!(state.focus, SettingsFocus::Tabs),
+            }
+        }
     }
 
     #[test]

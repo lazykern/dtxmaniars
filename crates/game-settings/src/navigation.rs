@@ -6,13 +6,33 @@ use game_shell::{
 };
 
 use crate::{
-    model::{RowAvailability, RowId, SettingsPage, SettingsRow, SettingsRowKind},
+    model::{
+        resolve_target, RowAvailability, RowId, SettingsDeepLink, SettingsPage, SettingsRow,
+        SettingsRowKind, SettingsTarget,
+    },
     rows::{
         dispatch_row_command_with_snapshot, preview_for_draft, PreviewChanged, RowCommand,
         RowOutcome, SettingsEditSnapshot,
     },
     state::SettingsState,
 };
+
+pub fn focus_settings_target(
+    state: &mut SettingsState,
+    deep_link: &mut SettingsDeepLink,
+    target: SettingsTarget,
+    rows: &[SettingsRow],
+) {
+    let resolved = resolve_target(target, rows);
+    state.page = target.page;
+    state.focus = resolved
+        .and_then(|row| rows.iter().position(|candidate| candidate.id == row))
+        .map_or(SettingsFocus::Tabs, |index| SettingsFocus::Rows { index });
+    deep_link.0 = Some(SettingsTarget {
+        page: target.page,
+        row: resolved,
+    });
+}
 
 pub use crate::state::SettingsFocus;
 
@@ -269,11 +289,19 @@ pub fn consume_settings_navigation(
             ));
             continue;
         }
-        let Some(draft) = draft.as_deref_mut() else {
-            continue;
-        };
         if let SettingsNavEffect::Invoke(row_id) = effect {
             if let Some(row) = rows.iter().find(|row| row.id == row_id) {
+                if let crate::model::SettingsRowSource::Navigation(target) = row.source {
+                    let target_rows = crate::pages::runtime_rows(
+                        target.page,
+                        readiness,
+                        draft.as_deref(),
+                        access.as_deref(),
+                        runtime.view(),
+                    );
+                    focus_settings_target(&mut state, &mut deep_link, target, &target_rows);
+                    continue;
+                }
                 if row.id.0.starts_with("kit.throne.") {
                     kit_actions.write(crate::kit::ActivateKitRow(row_id));
                     continue;
@@ -297,6 +325,9 @@ pub fn consume_settings_navigation(
                 }
             }
         }
+        let Some(draft) = draft.as_deref_mut() else {
+            continue;
+        };
         if let Some(preview) = dispatch_settings_effect(
             &mut state,
             &rows,
@@ -335,9 +366,7 @@ pub fn dispatch_settings_effect(
     match outcome {
         RowOutcome::Preview(effect) => Some(preview_for_draft(effect, draft)),
         RowOutcome::Navigate(target) => {
-            deep_link.0 = Some(target);
-            state.page = target.page;
-            state.focus = SettingsFocus::Tabs;
+            focus_settings_target(state, deep_link, target, rows);
             None
         }
         RowOutcome::None | RowOutcome::Invoke(_) | RowOutcome::BeginCapture(_) => None,
@@ -756,6 +785,79 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![game_shell::AppState::Title]
         );
+    }
+
+    #[test]
+    fn keyboard_setup_links_focus_live_targets_and_stale_pages_once() {
+        let mut app = navigation_app();
+        app.update();
+
+        for (setup_row, page, expected_row) in [
+            (
+                "setup.complete-controls",
+                SettingsPage::Controls,
+                Some("controls.profile"),
+            ),
+            (
+                "setup.complete-throne",
+                SettingsPage::Kit,
+                Some("kit.throne.navigate-up"),
+            ),
+            ("setup.calibrate-latency", SettingsPage::Audio, None),
+            ("setup.manage-library", SettingsPage::Library, None),
+        ] {
+            if page == SettingsPage::Kit {
+                crate::pages::kit::apply_midi_profile_action(
+                    &mut app
+                        .world_mut()
+                        .resource_mut::<crate::draft::SettingsDraft>(),
+                    crate::pages::kit::MidiProfileAction::Duplicate,
+                )
+                .expect("editable Kit target");
+            }
+            let setup_rows =
+                crate::pages::rows(SettingsPage::Setup, &dtx_input::InputReadiness::default());
+            let setup_index = setup_rows
+                .iter()
+                .position(|row| row.id == RowId(setup_row))
+                .expect("Setup link");
+            {
+                let mut state = app.world_mut().resource_mut::<SettingsState>();
+                state.page = SettingsPage::Setup;
+                state.focus = SettingsFocus::Rows { index: setup_index };
+            }
+            app.update();
+            app.world_mut().write_message(action(SystemVerb::Confirm));
+            app.update();
+
+            let state = app.world().resource::<SettingsState>();
+            assert_eq!(state.page, page);
+            match expected_row {
+                Some(expected_row) => {
+                    let target_rows =
+                        crate::pages::rows(page, &dtx_input::InputReadiness::default());
+                    let expected_index = target_rows
+                        .iter()
+                        .position(|row| row.id == RowId(expected_row))
+                        .expect("live target row");
+                    assert_eq!(
+                        state.focus,
+                        SettingsFocus::Rows {
+                            index: expected_index
+                        }
+                    );
+                }
+                None => assert_eq!(state.focus, SettingsFocus::Tabs),
+            }
+            let before = state.focus;
+            app.update();
+            assert_eq!(app.world().resource::<SettingsState>().focus, before);
+            assert!(app
+                .world()
+                .resource::<crate::model::SettingsDeepLink>()
+                .0
+                .is_some());
+        }
     }
 
     #[test]

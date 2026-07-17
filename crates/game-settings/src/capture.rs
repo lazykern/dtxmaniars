@@ -573,6 +573,7 @@ pub(super) fn plugin(app: &mut App) {
                 capture_modal_actions,
             )
                 .chain()
+                .after(crate::kit::KitWorkflowSet)
                 .run_if(in_state(game_shell::AppState::Settings)),
         );
 }

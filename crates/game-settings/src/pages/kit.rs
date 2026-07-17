@@ -114,6 +114,11 @@ pub fn rows(context: &PageContext<'_>) -> Vec<SettingsRow> {
     };
     let configured = midi.port.as_deref().filter(|port| !port.is_empty());
     let no_device = configured.is_none();
+    let connected = configured
+        .zip(context.identity.connected_midi_port.as_deref())
+        .is_some_and(|(configured, actual)| {
+            dtx_input::midi::configured_port_matches(configured, actual)
+        });
     let mut rows = vec![status(
         RowId(if no_device {
             "kit.status.no-device"
@@ -123,7 +128,7 @@ pub fn rows(context: &PageContext<'_>) -> Vec<SettingsRow> {
         "MIDI readiness",
         if no_device {
             "No MIDI device is configured. Draft editing remains available.".into()
-        } else if context.midi_connected {
+        } else if connected {
             "The configured MIDI device is connected.".into()
         } else {
             "The configured MIDI device is unavailable. Draft editing remains available.".into()
@@ -300,7 +305,7 @@ fn live_hit_row(profile: &MidiProfile, hit: &dtx_input::LastMidiHit) -> Settings
             })
             .map(BindingOwner::System),
     );
-    let threshold = if hit.below_threshold {
+    let threshold = if crate::kit::hit_is_below_threshold(profile, hit) {
         " · below threshold"
     } else {
         ""
@@ -543,6 +548,59 @@ mod tests {
         for verb in SYSTEM_VERBS {
             assert!(live.description.contains(verb.label()));
         }
+    }
+
+    #[test]
+    fn live_hit_threshold_uses_the_midi_draft_not_the_committed_hit_flag() {
+        let (mut draft, access, readiness, identity, mut last) = fixture();
+        apply_midi_profile_action(&mut draft, MidiProfileAction::Duplicate).expect("editable");
+        let active = draft.midi_registry.draft.active.clone();
+        draft
+            .midi_registry
+            .draft
+            .profiles
+            .get_mut(&active)
+            .expect("profile")
+            .velocity_threshold = 100;
+        last.note = 70;
+        last.velocity = 80;
+        last.below_threshold = false;
+        last.at = Some(std::time::Instant::now());
+
+        let rows = super::rows(&PageContext::without_library(
+            &draft, &access, &readiness, &identity, true, &last,
+        ));
+        let live = rows
+            .iter()
+            .find(|row| row.id == RowId("kit.live-hit"))
+            .expect("live hit");
+        assert!(live.value.contains("below threshold"));
+    }
+
+    #[test]
+    fn connection_status_matches_draft_port_to_actual_identity() {
+        let (mut draft, access, readiness, mut identity, last) = fixture();
+        apply_midi_profile_action(&mut draft, MidiProfileAction::Duplicate).expect("editable");
+        let active = draft.midi_registry.draft.active.clone();
+        draft
+            .midi_registry
+            .draft
+            .profiles
+            .get_mut(&active)
+            .expect("profile")
+            .port = Some("Draft B".into());
+        identity.connected_midi_port = Some("Committed A".into());
+
+        let rows = super::rows(&PageContext::without_library(
+            &draft, &access, &readiness, &identity, true, &last,
+        ));
+        assert!(rows[0].description.contains("unavailable"));
+
+        identity.connected_midi_port = Some("Draft B".into());
+        let rows = super::rows(&PageContext::without_library(
+            &draft, &access, &readiness, &identity, false, &last,
+        ));
+        assert!(rows[0].description.contains("connected"));
     }
     #[test]
     fn ports_are_sorted_deduplicated_and_retain_unavailable_configured() {

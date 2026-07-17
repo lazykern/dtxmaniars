@@ -11,7 +11,7 @@ use game_shell::{
 };
 
 use crate::{
-    model::{resolve_target, SettingsDeepLink, SettingsPage, SettingsRow, SettingsTarget},
+    model::{SettingsDeepLink, SettingsPage, SettingsRow, SettingsTarget},
     state::{SettingsFocus, SettingsState},
 };
 
@@ -192,16 +192,7 @@ fn focus_search_target(
     state: &mut SettingsState,
     deep_link: &mut SettingsDeepLink,
 ) {
-    let target = SettingsTarget {
-        page: target.page,
-        row: resolve_target(target, rows),
-    };
-    state.page = target.page;
-    state.focus = target
-        .row
-        .and_then(|row| rows.iter().position(|candidate| candidate.id == row))
-        .map_or(SettingsFocus::Tabs, |index| SettingsFocus::Rows { index });
-    deep_link.0 = Some(target);
+    crate::navigation::focus_settings_target(state, deep_link, target, rows);
 }
 
 #[allow(clippy::too_many_arguments)]
