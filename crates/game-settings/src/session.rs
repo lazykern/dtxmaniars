@@ -182,7 +182,10 @@ mod tests {
     use std::{fs, path::PathBuf};
 
     use bevy::prelude::*;
-    use dtx_input::profiles::{keyboard_registry, midi_registry};
+    use dtx_input::{
+        profiles::{keyboard_registry, midi_registry, KeyboardProfile},
+        KeyCode, SystemVerb,
+    };
 
     use super::*;
 
@@ -236,6 +239,60 @@ mod tests {
             &loaded.access.midi,
             RegistryAccess::ReadOnly { path, .. } if path == &paths.midi_registry
         ));
+    }
+
+    #[test]
+    fn semantic_invalid_config_recovers_cleanly_without_blocking_input_edits() {
+        for (name, invalid) in [
+            ("nan", {
+                let mut config = dtx_config::Config::default();
+                config.gameplay.scroll_speed = f32::NAN;
+                config
+            }),
+            ("out-of-range", {
+                let mut config = dtx_config::Config::default();
+                config.audio.master_volume = 1.5;
+                config
+            }),
+        ] {
+            let paths = fixture_paths(&format!("semantic-invalid-config-{name}"));
+            dtx_config::save(&paths.config, &invalid)
+                .expect("semantic-invalid fixture still serializes");
+
+            let mut loaded = load_settings_session(&paths);
+
+            assert_eq!(loaded.draft.config.entry, dtx_config::Config::default());
+            assert_eq!(loaded.draft.config.draft, loaded.draft.config.entry);
+            assert_eq!(loaded.draft.dirty_count(), 0);
+            assert!(loaded.banners.iter().any(|banner| {
+                banner.path == paths.config
+                    && banner.message.contains("invalid")
+                    && banner.message.contains("using defaults")
+            }));
+
+            loaded.draft.keyboard_registry.draft.active = "Draft".into();
+            let mut profile = KeyboardProfile::default();
+            profile.add_system_key(SystemVerb::Confirm, KeyCode::KeyQ);
+            loaded
+                .draft
+                .keyboard_registry
+                .draft
+                .profiles
+                .insert("Draft".into(), profile);
+
+            assert_eq!(
+                loaded.draft.dirty_domains(),
+                vec![crate::draft::SettingsDomain::KeyboardRegistry]
+            );
+            assert_eq!(
+                crate::draft::validate_settings_draft_with_paths(
+                    &loaded.draft,
+                    &paths.keyboard_registry,
+                    &paths.midi_registry,
+                ),
+                Ok(())
+            );
+        }
     }
 
     #[test]

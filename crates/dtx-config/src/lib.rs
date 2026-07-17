@@ -443,9 +443,28 @@ pub fn load_with_report(path: &Path) -> ConfigLoadReport {
     match toml::from_str::<Config>(&contents) {
         Ok(mut config) => {
             config.normalize_legacy();
-            ConfigLoadReport {
-                config,
-                warning: None,
+            match settings::validate_config(&config) {
+                Ok(()) => ConfigLoadReport {
+                    config,
+                    warning: None,
+                },
+                Err(errors) => {
+                    let details = errors
+                        .iter()
+                        .map(|error| error.message.as_str())
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    eprintln!(
+                        "dtx-config: validation failed for {path:?}: {details}; using defaults"
+                    );
+                    ConfigLoadReport {
+                        config: Config::default(),
+                        warning: Some(format!(
+                            "Configuration at {} is invalid ({details}); using defaults.",
+                            path.display()
+                        )),
+                    }
+                }
             }
         }
         Err(e) => {
@@ -553,6 +572,48 @@ mod tests {
         assert_eq!(report.config, Config::default());
         assert!(report.warning.as_deref().is_some_and(|warning| {
             warning.contains("could not be read") && warning.contains("using defaults")
+        }));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn semantic_invalid_nan_config_reports_recovery_warning_and_uses_defaults() {
+        let tmp = std::env::temp_dir().join("dtxmaniars_nan_config_test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let path = tmp.join("config.toml");
+        let mut config = Config::default();
+        config.gameplay.scroll_speed = f32::NAN;
+        std::fs::write(&path, toml::to_string_pretty(&config).unwrap()).unwrap();
+
+        let report = load_with_report(&path);
+
+        assert_eq!(report.config, Config::default());
+        assert!(report.warning.as_deref().is_some_and(|warning| {
+            warning.contains("invalid")
+                && warning.contains("Scroll Speed")
+                && warning.contains("using defaults")
+        }));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn semantic_invalid_out_of_range_config_reports_recovery_warning_and_uses_defaults() {
+        let tmp = std::env::temp_dir().join("dtxmaniars_out_of_range_config_test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let path = tmp.join("config.toml");
+        let mut config = Config::default();
+        config.audio.master_volume = 1.5;
+        std::fs::write(&path, toml::to_string_pretty(&config).unwrap()).unwrap();
+
+        let report = load_with_report(&path);
+
+        assert_eq!(report.config, Config::default());
+        assert!(report.warning.as_deref().is_some_and(|warning| {
+            warning.contains("invalid")
+                && warning.contains("Master Volume")
+                && warning.contains("using defaults")
         }));
         let _ = std::fs::remove_dir_all(&tmp);
     }
