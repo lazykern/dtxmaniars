@@ -1,13 +1,15 @@
 //! Pure row construction for each Settings category.
 
 pub mod controls;
+pub mod kit;
+pub mod setup;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
-use dtx_input::{ActiveInputIdentity, InputReadiness, LastMidiHit, MidiGameplay, ThroneStatus};
+use dtx_input::{ActiveInputIdentity, InputReadiness, LastMidiHit};
 
 use crate::{
     draft::SettingsDraft,
-    model::{RowId, SettingsPage, SettingsRow},
+    model::{SettingsPage, SettingsRow},
     session::SettingsAccess,
 };
 
@@ -21,6 +23,7 @@ pub struct PageContext<'a> {
     pub last_midi_hit: &'a LastMidiHit,
     pub song_db: Option<&'a dtx_library::SongDb>,
     pub ports: &'a [String],
+    pub guided: Option<&'a crate::kit::GuidedThroneState>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -30,6 +33,7 @@ pub struct PageRuntime<'a> {
     pub last_midi_hit: Option<&'a LastMidiHit>,
     pub song_db: Option<&'a dtx_library::SongDb>,
     pub ports: Option<&'a crate::model::AvailableMidiPorts>,
+    pub guided: Option<&'a crate::kit::GuidedThroneState>,
 }
 
 #[derive(SystemParam)]
@@ -39,6 +43,7 @@ pub struct PageRuntimeSignals<'w> {
     last_midi_hit: Option<Res<'w, LastMidiHit>>,
     song_db: Option<Res<'w, dtx_library::SongDb>>,
     ports: Option<Res<'w, crate::model::AvailableMidiPorts>>,
+    guided: Option<Res<'w, crate::kit::GuidedThroneState>>,
 }
 
 impl PageRuntimeSignals<'_> {
@@ -49,6 +54,7 @@ impl PageRuntimeSignals<'_> {
             last_midi_hit: self.last_midi_hit.as_deref(),
             song_db: self.song_db.as_deref(),
             ports: self.ports.as_deref(),
+            guided: self.guided.as_deref(),
         }
     }
 
@@ -65,6 +71,11 @@ impl PageRuntimeSignals<'_> {
                 .as_ref()
                 .is_some_and(|value| value.is_changed())
             || self.ports.as_ref().is_some_and(|value| value.is_changed())
+            || self.guided.as_ref().is_some_and(|value| value.is_changed())
+            || self
+                .last_midi_hit
+                .as_ref()
+                .is_some_and(|value| value.is_changed())
     }
 }
 
@@ -86,6 +97,7 @@ impl<'a> PageContext<'a> {
             last_midi_hit,
             song_db: None,
             ports: &[],
+            guided: None,
         }
     }
 }
@@ -93,8 +105,10 @@ impl<'a> PageContext<'a> {
 /// Build rows from the live Settings draft and runtime context.
 pub fn rows_with_context(page: SettingsPage, context: &PageContext<'_>) -> Vec<SettingsRow> {
     match page {
+        SettingsPage::Setup => setup::rows(context),
         SettingsPage::Controls => controls::rows(context),
-        _ => setup_rows(page, context.readiness),
+        SettingsPage::Kit => kit::rows(context),
+        _ => Vec::new(),
     }
 }
 
@@ -107,9 +121,6 @@ pub fn runtime_rows(
     access: Option<&SettingsAccess>,
     runtime: PageRuntime<'_>,
 ) -> Vec<SettingsRow> {
-    if page != SettingsPage::Controls {
-        return setup_rows(page, readiness);
-    }
     let fallback_draft;
     let draft = if let Some(draft) = draft {
         draft
@@ -146,214 +157,30 @@ pub fn runtime_rows(
             last_midi_hit: last,
             song_db: runtime.song_db,
             ports: runtime.ports.map_or(&[], |ports| ports.0.as_slice()),
+            guided: runtime.guided,
         },
     )
 }
 
 /// Build the rows currently backed by real application data.
 pub fn rows(page: SettingsPage, readiness: &InputReadiness) -> Vec<SettingsRow> {
-    if page == SettingsPage::Controls {
-        return runtime_rows(page, readiness, None, None, PageRuntime::default());
-    }
-    setup_rows(page, readiness)
-}
-
-fn setup_rows(page: SettingsPage, readiness: &InputReadiness) -> Vec<SettingsRow> {
-    if page != SettingsPage::Setup {
-        return Vec::new();
-    }
-
-    vec![
-        status(
-            RowId("setup.keyboard"),
-            "Keyboard",
-            if readiness.keyboard_ready {
-                "Keyboard navigation is ready.".into()
-            } else {
-                "Keyboard navigation is unavailable.".into()
-            },
-        ),
-        status(
-            RowId("setup.midi-gameplay"),
-            "MIDI Gameplay",
-            midi_gameplay_description(readiness.midi_gameplay).into(),
-        ),
-        status(
-            RowId("setup.throne"),
-            "Throne Navigation",
-            throne_description(&readiness.throne),
-        ),
-    ]
-}
-
-fn status(id: RowId, label: &'static str, description: String) -> SettingsRow {
-    let mut row = SettingsRow::status(id, label);
-    row.description = description;
-    row
-}
-
-fn midi_gameplay_description(status: MidiGameplay) -> &'static str {
-    match status {
-        MidiGameplay::Ready => "MIDI gameplay is ready.",
-        MidiGameplay::NoProfileLanes => "The active MIDI profile has no gameplay lane bindings.",
-        MidiGameplay::DeviceUnavailable => "The configured MIDI device is unavailable.",
-        MidiGameplay::NoDevice => "No MIDI device is configured.",
-    }
-}
-
-fn throne_description(status: &ThroneStatus) -> String {
-    match status {
-        ThroneStatus::Ready => "Throne navigation is ready.".into(),
-        ThroneStatus::NoMidi => {
-            "No connected MIDI device is available for throne navigation.".into()
-        }
-        ThroneStatus::Incomplete { missing } if missing.is_empty() => {
-            "Throne navigation is incomplete.".into()
-        }
-        ThroneStatus::Incomplete { missing } => {
-            let labels = missing.iter().map(|verb| verb.label()).collect::<Vec<_>>();
-            let missing = match labels.as_slice() {
-                [only] => (*only).to_owned(),
-                [head @ .., last] => format!("{} and {last}", head.join(", ")),
-                [] => String::new(),
-            };
-            format!("Throne navigation is missing {missing}.")
-        }
-    }
+    runtime_rows(page, readiness, None, None, PageRuntime::default())
 }
 
 #[cfg(test)]
 mod tests {
-    use dtx_input::{InputReadiness, MidiGameplay, SystemVerb, ThroneStatus};
-
     use super::*;
-    use crate::model::{RowAvailability, RowId, SettingsPage, SettingsRowKind, SettingsRowSource};
 
     #[test]
-    fn setup_has_three_stable_read_only_status_rows() {
-        let readiness = InputReadiness {
-            keyboard_ready: true,
-            midi_gameplay: MidiGameplay::Ready,
-            throne: ThroneStatus::Ready,
-        };
-
-        let rows = rows(SettingsPage::Setup, &readiness);
-
-        assert_eq!(
-            rows.iter().map(|row| row.id).collect::<Vec<_>>(),
-            vec![
-                RowId("setup.keyboard"),
-                RowId("setup.midi-gameplay"),
-                RowId("setup.throne"),
-            ]
-        );
-        assert!(rows.iter().all(|row| {
-            row.kind == SettingsRowKind::ReadOnlyStatus
-                && row.availability
-                    == RowAvailability::Disabled {
-                        reason: "Status only".into(),
-                    }
-                && matches!(row.source, SettingsRowSource::RuntimeStatus(_))
-        }));
-        assert_eq!(
-            rows.iter()
-                .map(|row| row.label.as_str())
-                .collect::<Vec<_>>(),
-            vec!["Keyboard", "MIDI Gameplay", "Throne Navigation"]
-        );
-        assert_eq!(rows[0].description, "Keyboard navigation is ready.");
-        assert_eq!(rows[1].description, "MIDI gameplay is ready.");
-        assert_eq!(rows[2].description, "Throne navigation is ready.");
-    }
-
-    #[test]
-    fn setup_status_copy_reflects_unavailable_and_incomplete_input() {
-        let readiness = InputReadiness {
-            keyboard_ready: false,
-            midi_gameplay: MidiGameplay::DeviceUnavailable,
-            throne: ThroneStatus::Incomplete {
-                missing: vec![SystemVerb::Confirm, SystemVerb::OpenSystemMenu],
-            },
-        };
-
-        let rows = rows(SettingsPage::Setup, &readiness);
-
-        assert_eq!(rows[0].description, "Keyboard navigation is unavailable.");
-        assert_eq!(
-            rows[1].description,
-            "The configured MIDI device is unavailable."
-        );
-        assert_eq!(
-            rows[2].description,
-            "Throne navigation is missing Confirm and Open System Menu."
-        );
-    }
-
-    #[test]
-    fn every_midi_gameplay_status_has_truthful_copy() {
-        let cases = [
-            (MidiGameplay::Ready, "MIDI gameplay is ready."),
-            (
-                MidiGameplay::NoProfileLanes,
-                "The active MIDI profile has no gameplay lane bindings.",
-            ),
-            (
-                MidiGameplay::DeviceUnavailable,
-                "The configured MIDI device is unavailable.",
-            ),
-            (MidiGameplay::NoDevice, "No MIDI device is configured."),
-        ];
-
-        for (status, expected) in cases {
-            let readiness = InputReadiness {
-                keyboard_ready: true,
-                midi_gameplay: status,
-                throne: ThroneStatus::Ready,
-            };
-            assert_eq!(
-                rows(SettingsPage::Setup, &readiness)[1].description,
-                expected
-            );
-        }
-    }
-
-    #[test]
-    fn every_throne_status_has_truthful_copy() {
-        let cases = [
-            (ThroneStatus::Ready, "Throne navigation is ready."),
-            (
-                ThroneStatus::Incomplete {
-                    missing: vec![SystemVerb::Confirm],
-                },
-                "Throne navigation is missing Confirm.",
-            ),
-            (
-                ThroneStatus::NoMidi,
-                "No connected MIDI device is available for throne navigation.",
-            ),
-        ];
-
-        for (status, expected) in cases {
-            let readiness = InputReadiness {
-                keyboard_ready: true,
-                midi_gameplay: MidiGameplay::Ready,
-                throne: status,
-            };
-            assert_eq!(
-                rows(SettingsPage::Setup, &readiness)[2].description,
-                expected
-            );
-        }
-    }
-
-    #[test]
-    fn pages_not_implemented_before_tasks_five_and_six_remain_truthfully_empty() {
+    fn later_pages_remain_truthfully_empty() {
         let readiness = InputReadiness::default();
 
-        for page in SettingsPage::ALL
-            .into_iter()
-            .filter(|page| !matches!(page, SettingsPage::Setup | SettingsPage::Controls))
-        {
+        for page in SettingsPage::ALL.into_iter().filter(|page| {
+            !matches!(
+                page,
+                SettingsPage::Setup | SettingsPage::Controls | SettingsPage::Kit
+            )
+        }) {
             assert!(
                 rows(page, &readiness).is_empty(),
                 "{} must be empty",

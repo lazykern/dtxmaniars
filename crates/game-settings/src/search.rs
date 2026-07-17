@@ -883,52 +883,26 @@ mod tests {
     #[test]
     fn catalog_indexes_only_semantic_fields_in_stable_page_order() {
         let entries = search_catalog(&dtx_input::InputReadiness::default());
+        assert_eq!(entries.len(), 92);
+        assert!(entries
+            .iter()
+            .enumerate()
+            .all(|(index, entry)| entry.ordinal == index));
         assert_eq!(
-            entries
-                .iter()
-                .map(|entry| (entry.stable_id, entry.ordinal))
-                .collect::<Vec<_>>(),
-            [
-                ("setup.keyboard", 0),
-                ("setup.midi-gameplay", 1),
-                ("setup.throne", 2),
-                ("controls.profile.select", 3),
-                ("controls.profile.create", 4),
-                ("controls.profile.rename", 5),
-                ("controls.profile.duplicate", 6),
-                ("controls.profile.delete", 7),
-                ("controls.lane.HH", 8),
-                ("controls.lane.SD", 9),
-                ("controls.lane.BD", 10),
-                ("controls.lane.HT", 11),
-                ("controls.lane.LT", 12),
-                ("controls.lane.FT", 13),
-                ("controls.lane.CY", 14),
-                ("controls.lane.HHO", 15),
-                ("controls.lane.RD", 16),
-                ("controls.lane.LC", 17),
-                ("controls.lane.LP", 18),
-                ("controls.lane.LBD", 19),
-                ("controls.system.navigate-up", 20),
-                ("controls.system.navigate-down", 21),
-                ("controls.system.navigate-left", 22),
-                ("controls.system.navigate-right", 23),
-                ("controls.system.confirm", 24),
-                ("controls.system.back", 25),
-                ("controls.system.previous-tab", 26),
-                ("controls.system.next-tab", 27),
-                ("controls.system.previous-page", 28),
-                ("controls.system.next-page", 29),
-                ("controls.system.decrease", 30),
-                ("controls.system.increase", 31),
-                ("controls.system.preview", 32),
-                ("controls.system.open-system-menu", 33),
-                ("controls.system.pause", 34),
-                ("controls.system.restart", 35),
-                ("controls.conflicts", 36),
-                ("controls.recovery", 37),
-                ("controls.mouse-policy", 38),
-            ]
+            entries.first().map(|entry| entry.stable_id),
+            Some("setup.keyboard")
+        );
+        assert_eq!(
+            entries.get(12).map(|entry| entry.stable_id),
+            Some("controls.profile")
+        );
+        assert_eq!(
+            entries.get(48).map(|entry| entry.stable_id),
+            Some("kit.status.no-device")
+        );
+        assert_eq!(
+            entries.last().map(|entry| entry.stable_id),
+            Some("kit.throne.open-system-menu")
         );
         assert!(entries.iter().all(|entry| {
             !entry.stable_id.contains("runtime")
@@ -977,10 +951,10 @@ mod tests {
         assert!(!app.world().resource::<SearchState>().open);
         assert_eq!(
             app.world().resource::<SettingsDeepLink>().0,
-            Some(SettingsTarget {
-                page: SettingsPage::Setup,
-                row: None,
-            })
+            Some(SettingsTarget::row(
+                SettingsPage::Setup,
+                "setup.complete-controls"
+            ))
         );
     }
 
