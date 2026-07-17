@@ -928,9 +928,17 @@ mod tests {
                 ("controls.conflicts", 36),
                 ("controls.recovery", 37),
                 ("controls.mouse-policy", 38),
-                ("controls.runtime-context", 39),
             ]
         );
+        assert!(entries.iter().all(|entry| {
+            !entry.stable_id.contains("runtime")
+                && !entry.stable_id.contains("debug")
+                && !entry.label.to_ascii_lowercase().contains("runtime")
+                && !entry
+                    .description
+                    .to_ascii_lowercase()
+                    .contains("diagnostic")
+        }));
         assert!(rank_search("status only", &entries).is_empty());
         assert!(rank_search("input profiles", &entries)
             .iter()
