@@ -3,7 +3,8 @@
 use bevy::{prelude::*, ui::UiSystems, window::PrimaryWindow};
 use dtx_ui::{
     widget::nav_legend::{
-        PromptAction, PromptBar, PromptBarBundle, PromptBarUpdateSet, PromptSpec, PromptTrigger,
+        MouseGesture, PromptAction, PromptBar, PromptBarBundle, PromptBarUpdateSet, PromptSpec,
+        PromptTrigger,
     },
     SemanticText, StateMarker, Theme, ThemeResource, TypographyRole,
 };
@@ -11,7 +12,7 @@ use game_shell::{InputSource, MouseIntent, NavAction, NavRouterSet, SystemVerb};
 
 use crate::{
     model::{RowAvailability, RowId, SettingsPage, SettingsRow},
-    navigation::reduce_navigation,
+    navigation::{reduce_navigation, SettingsNavEffect},
     state::{SettingsFocus, SettingsState},
     SettingsEntity,
 };
@@ -105,7 +106,13 @@ pub fn prompt_spec(focus: SettingsFocus) -> PromptSpec {
                     PromptTrigger::Verb(SystemVerb::NavigateRight),
                 ],
             ),
-            PromptAction::new("Open", [PromptTrigger::Verb(SystemVerb::Confirm)]),
+            PromptAction::new(
+                "Open",
+                [
+                    PromptTrigger::Verb(SystemVerb::Confirm),
+                    PromptTrigger::Mouse(MouseGesture::Click),
+                ],
+            ),
             PromptAction::new("Home", [PromptTrigger::Verb(SystemVerb::Back)]),
         ]),
         SettingsFocus::Rows { .. } => PromptSpec::new(vec![
@@ -116,7 +123,13 @@ pub fn prompt_spec(focus: SettingsFocus) -> PromptSpec {
                     PromptTrigger::Verb(SystemVerb::NavigateDown),
                 ],
             ),
-            PromptAction::new("Open", [PromptTrigger::Verb(SystemVerb::Confirm)]),
+            PromptAction::new(
+                "Open",
+                [
+                    PromptTrigger::Verb(SystemVerb::Confirm),
+                    PromptTrigger::Mouse(MouseGesture::Click),
+                ],
+            ),
             PromptAction::new("Categories", [PromptTrigger::Verb(SystemVerb::Back)]),
         ]),
         SettingsFocus::Edit { .. } => PromptSpec::new(vec![
@@ -127,7 +140,13 @@ pub fn prompt_spec(focus: SettingsFocus) -> PromptSpec {
                     PromptTrigger::Verb(SystemVerb::Increase),
                 ],
             ),
-            PromptAction::new("Keep", [PromptTrigger::Verb(SystemVerb::Confirm)]),
+            PromptAction::new(
+                "Keep",
+                [
+                    PromptTrigger::Verb(SystemVerb::Confirm),
+                    PromptTrigger::Mouse(MouseGesture::Click),
+                ],
+            ),
             PromptAction::new("Cancel", [PromptTrigger::Verb(SystemVerb::Back)]),
         ]),
     }
@@ -140,6 +159,23 @@ fn mouse_action(verb: SystemVerb) -> NavAction {
         coarse: false,
         repeated: false,
     }
+}
+
+fn apply_row_click(
+    state: &mut SettingsState,
+    rows: &[SettingsRow],
+    index: usize,
+) -> SettingsNavEffect {
+    let Some(row) = rows.get(index) else {
+        return SettingsNavEffect::None;
+    };
+    if row.availability != RowAvailability::Enabled {
+        return SettingsNavEffect::None;
+    }
+    if state.focus != (SettingsFocus::Edit { index }) {
+        state.focus = SettingsFocus::Rows { index };
+    }
+    reduce_navigation(state, rows, mouse_action(SystemVerb::Confirm))
 }
 
 pub(super) fn spawn_settings_shell(
@@ -435,8 +471,7 @@ fn pointer_input(
         }
         pressed = true;
         let current_rows = crate::pages::rows(state.page, readiness);
-        state.focus = SettingsFocus::Rows { index: row.0 };
-        reduce_navigation(&mut state, &current_rows, mouse_action(SystemVerb::Confirm));
+        apply_row_click(&mut state, &current_rows, row.0);
     }
 
     if pressed {
@@ -603,12 +638,13 @@ pub(super) fn plugin(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use bevy::prelude::*;
-    use dtx_ui::widget::nav_legend::PromptBar;
+    use dtx_ui::widget::nav_legend::{render_prompt_items, PromptBar, PromptDevice};
     use game_shell::{MouseIntent, NavAction};
 
     use super::*;
     use crate::{
-        model::SettingsPage,
+        model::{RowAvailability, RowId, SettingsPage, SettingsRow, SettingsRowKind},
+        navigation::SettingsNavEffect,
         state::{SettingsFocus, SettingsState},
     };
 
@@ -662,6 +698,60 @@ mod tests {
             labels(SettingsFocus::Edit { index: 0 }),
             ["Adjust", "Keep", "Cancel"]
         );
+    }
+
+    #[test]
+    fn every_focus_level_has_an_honest_mouse_click_prompt() {
+        let profiles = dtx_input::ActiveInputProfiles::default();
+        for (focus, expected) in [
+            (SettingsFocus::Tabs, "Open"),
+            (SettingsFocus::Rows { index: 0 }, "Open"),
+            (SettingsFocus::Edit { index: 0 }, "Keep"),
+        ] {
+            let items = render_prompt_items(&prompt_spec(focus), PromptDevice::Mouse, &profiles);
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].binding, "Click");
+            assert_eq!(items[0].text, expected);
+        }
+    }
+
+    #[test]
+    fn disabled_or_missing_row_click_cannot_normalize_into_a_neighbor() {
+        let enabled = |id| SettingsRow::action(RowId(id), id);
+        let mut disabled = SettingsRow::action(RowId("disabled"), "disabled");
+        disabled.availability = RowAvailability::Disabled {
+            reason: "Unavailable".into(),
+        };
+        let rows = [enabled("before"), disabled, enabled("after")];
+
+        for index in [1, usize::MAX] {
+            let mut state = SettingsState {
+                page: SettingsPage::Controls,
+                focus: SettingsFocus::Tabs,
+            };
+            assert_eq!(
+                apply_row_click(&mut state, &rows, index),
+                SettingsNavEffect::None
+            );
+            assert_eq!(state.focus, SettingsFocus::Tabs);
+        }
+    }
+
+    #[test]
+    fn clicking_the_current_edit_row_accepts_instead_of_reopening() {
+        let mut row = SettingsRow::action(RowId("toggle"), "toggle");
+        row.kind = SettingsRowKind::Toggle;
+        let rows = [row];
+        let mut state = SettingsState {
+            page: SettingsPage::Controls,
+            focus: SettingsFocus::Edit { index: 0 },
+        };
+
+        assert_eq!(
+            apply_row_click(&mut state, &rows, 0),
+            SettingsNavEffect::AcceptEdit(RowId("toggle"))
+        );
+        assert_eq!(state.focus, SettingsFocus::Rows { index: 0 });
     }
 
     #[test]
@@ -731,7 +821,7 @@ mod tests {
     }
 
     #[test]
-    fn pressed_disabled_row_is_intentional_but_reducer_keeps_tabs_focus() {
+    fn pressed_disabled_rows_coalesce_intent_and_keep_tabs_focus() {
         let mut app = App::new();
         app.insert_resource(SettingsState::default())
             .add_message::<MouseIntent>()
@@ -739,6 +829,8 @@ mod tests {
             .add_systems(Update, pointer_input);
         app.world_mut()
             .spawn((SettingsRowButton(0), Interaction::Pressed));
+        app.world_mut()
+            .spawn((SettingsRowButton(1), Interaction::Pressed));
 
         app.update();
 
