@@ -197,6 +197,12 @@ fn shift_page(state: &mut SettingsState, delta: isize) {
 
 /// Replace every Settings-owned stack entry with the one matching focus.
 pub fn publish_settings_context(state: Res<SettingsState>, mut stack: ResMut<NavContextStack>) {
+    if !matches!(
+        stack.top(),
+        None | Some(NavContext::SettingsTabs | NavContext::SettingsRows | NavContext::SettingsEdit)
+    ) {
+        return;
+    }
     pop_settings_contexts(&mut stack);
     stack.push(match state.focus {
         SettingsFocus::Tabs => NavContext::SettingsTabs,
@@ -219,13 +225,23 @@ fn pop_settings_contexts(stack: &mut NavContextStack) {
 /// Consume routed semantic actions for the active Settings focus layer.
 pub fn consume_settings_navigation(
     mut actions: MessageReader<NavAction>,
+    stack: Res<NavContextStack>,
     mut state: ResMut<SettingsState>,
     readiness: Option<Res<dtx_input::InputReadiness>>,
     mut transitions: MessageWriter<TransitionRequest>,
 ) {
     let fallback = dtx_input::InputReadiness::default();
     let readiness = readiness.as_deref().unwrap_or(&fallback);
+    let settings_owns_input = matches!(
+        stack.top(),
+        Some(NavContext::SettingsTabs | NavContext::SettingsRows | NavContext::SettingsEdit)
+    );
     for action in actions.read() {
+        // Messages are broadcast. Drain actions owned by an overlay so they
+        // cannot mutate Settings behind it or replay after the overlay closes.
+        if !settings_owns_input {
+            continue;
+        }
         let rows = crate::pages::rows(state.page, readiness);
         if reduce_navigation(&mut state, &rows, *action) == SettingsNavEffect::ExitHome {
             request_transition(&mut transitions, AppState::Title);
@@ -515,12 +531,13 @@ mod tests {
     }
 
     #[test]
-    fn plugin_publishes_exactly_one_context_matching_focus() {
+    fn plugin_establishes_empty_stack_and_replaces_its_own_top() {
         let mut app = navigation_app();
         app.update();
-        app.world_mut()
-            .resource_mut::<game_shell::NavContextStack>()
-            .push(game_shell::NavContext::Home);
+        assert_eq!(
+            app.world().resource::<game_shell::NavContextStack>().top(),
+            Some(game_shell::NavContext::SettingsTabs)
+        );
 
         for (focus, expected) in [
             (SettingsFocus::Tabs, game_shell::NavContext::SettingsTabs),
@@ -539,8 +556,92 @@ mod tests {
             assert_eq!(stack.top(), Some(expected));
             let mut remainder = stack.clone();
             remainder.pop(expected);
-            assert_eq!(remainder.top(), Some(game_shell::NavContext::Home));
+            assert_eq!(remainder.top(), None);
         }
+    }
+
+    #[test]
+    fn plugin_preserves_unrelated_overlay_ownership_until_it_pops() {
+        for overlay in [
+            game_shell::NavContext::ModalDialog,
+            game_shell::NavContext::BindingCapture,
+        ] {
+            let mut app = navigation_app();
+            app.update();
+            app.world_mut().resource_mut::<SettingsState>().focus =
+                SettingsFocus::Rows { index: 4 };
+            app.world_mut()
+                .resource_mut::<game_shell::NavContextStack>()
+                .push(overlay);
+            let before = app
+                .world()
+                .resource::<game_shell::NavContextStack>()
+                .clone();
+
+            app.update();
+
+            assert_eq!(
+                app.world().resource::<game_shell::NavContextStack>(),
+                &before
+            );
+            app.world_mut()
+                .resource_mut::<game_shell::NavContextStack>()
+                .pop(overlay);
+            app.update();
+            assert_eq!(
+                app.world().resource::<game_shell::NavContextStack>().top(),
+                Some(game_shell::NavContext::SettingsRows)
+            );
+        }
+    }
+
+    #[test]
+    fn modal_actions_are_drained_without_mutating_settings_or_replaying() {
+        let mut app = navigation_app();
+        app.update();
+        let before = {
+            let state = app.world().resource::<SettingsState>();
+            (state.page, state.focus)
+        };
+        app.world_mut()
+            .resource_mut::<game_shell::NavContextStack>()
+            .push(game_shell::NavContext::ModalDialog);
+        app.world_mut()
+            .write_message(action(SystemVerb::NavigateRight));
+        app.world_mut().write_message(action(SystemVerb::Back));
+
+        app.update();
+
+        {
+            let state = app.world().resource::<SettingsState>();
+            assert_eq!((state.page, state.focus), before);
+        }
+        assert!(app
+            .world()
+            .resource::<Messages<game_shell::TransitionRequest>>()
+            .iter_current_update_messages()
+            .next()
+            .is_none());
+
+        app.world_mut()
+            .resource_mut::<game_shell::NavContextStack>()
+            .pop(game_shell::NavContext::ModalDialog);
+        app.update();
+
+        {
+            let state = app.world().resource::<SettingsState>();
+            assert_eq!((state.page, state.focus), before);
+        }
+        assert_eq!(
+            app.world().resource::<game_shell::NavContextStack>().top(),
+            Some(game_shell::NavContext::SettingsTabs)
+        );
+        assert!(app
+            .world()
+            .resource::<Messages<game_shell::TransitionRequest>>()
+            .iter_current_update_messages()
+            .next()
+            .is_none());
     }
 
     #[test]
