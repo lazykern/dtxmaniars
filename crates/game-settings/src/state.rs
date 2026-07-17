@@ -43,6 +43,7 @@ pub(super) fn enter_settings(
     storage: Res<SettingsStorage>,
     mut state: ResMut<SettingsState>,
     mut stack: ResMut<NavContextStack>,
+    mut save_status: ResMut<crate::persistence::SettingsSaveStatus>,
     mut raw_input_owned: Option<ResMut<dtx_input::RawInputOwned>>,
 ) {
     *state = SettingsState::default();
@@ -51,6 +52,7 @@ pub(super) fn enter_settings(
     if let Some(raw_input_owned) = raw_input_owned.as_deref_mut() {
         raw_input_owned.0 = false;
     }
+    *save_status = crate::persistence::SettingsSaveStatus::default();
     let loaded = load_settings_session(&storage);
     commands.insert_resource(loaded.draft);
     commands.insert_resource(loaded.access);
