@@ -71,6 +71,11 @@ struct SettingsPageContent {
 #[derive(Component)]
 struct SettingsDescription;
 
+/// Non-interactive startup recovery notice rendered outside the settings row
+/// and search models.
+#[derive(Component)]
+struct SettingsRecoveryBanner;
+
 /// Reserved for PR6 transaction status without implementing transactions.
 #[derive(Component)]
 pub struct SettingsDirtyBarSlot;
@@ -287,6 +292,7 @@ pub(super) fn spawn_settings_shell(
     readiness: Option<Res<dtx_input::InputReadiness>>,
     draft: Option<Res<crate::draft::SettingsDraft>>,
     access: Option<Res<crate::session::SettingsAccess>>,
+    banners: Option<Res<crate::session::SettingsBanners>>,
     draft_profiles: Option<Res<crate::model::SettingsDraftProfiles>>,
     runtime: crate::pages::PageRuntimeSignals,
     windows: Query<&Window, With<PrimaryWindow>>,
@@ -323,6 +329,9 @@ pub(super) fn spawn_settings_shell(
                 SemanticText(TypographyRole::Title),
                 TextColor(theme.text_primary),
             ));
+            if let Some(banners) = banners.as_deref() {
+                spawn_recovery_banners(root, &theme, banners);
+            }
             spawn_category_bar(root, &theme, state.page, state.focus, layout);
             root.spawn((
                 SettingsPageContent {
@@ -389,6 +398,32 @@ pub(super) fn spawn_settings_shell(
                 }),
             ));
         });
+}
+
+fn spawn_recovery_banners(
+    root: &mut ChildSpawnerCommands,
+    theme: &Theme,
+    banners: &crate::session::SettingsBanners,
+) {
+    for banner in &banners.0 {
+        root.spawn((
+            SettingsRecoveryBanner,
+            Text::new(format!(
+                "Recovery notice — {}\n{}",
+                banner.path.display(),
+                banner.message
+            )),
+            Theme::font(15.0),
+            SemanticText(TypographyRole::Body),
+            TextColor(theme.select_yellow),
+            Node {
+                width: Val::Percent(100.0),
+                padding: UiRect::all(Val::Px(10.0)),
+                ..default()
+            },
+            BackgroundColor(theme.stage_panel_bg),
+        ));
+    }
 }
 
 fn spawn_category_bar(
@@ -2214,6 +2249,87 @@ mod tests {
         assert!(visible_text.contains(&"No connected MIDI device"));
         assert!(visible_text.contains(&"No song database loaded"));
         assert!(visible_text.contains(&"Manage controls"));
+    }
+
+    #[test]
+    fn settings_shell_persistently_renders_config_and_registry_recovery_notices() {
+        let config_path = std::path::PathBuf::from("/tmp/recovered-config.toml");
+        let registry_path = std::path::PathBuf::from("/tmp/keyboard-profiles.toml");
+        let mut app = App::new();
+        app.insert_resource(SettingsState::default())
+            .insert_resource(crate::session::SettingsBanners(vec![
+                crate::session::SettingsBanner {
+                    path: config_path.clone(),
+                    message: "config parse failed; defaults loaded".into(),
+                },
+                crate::session::SettingsBanner {
+                    path: registry_path.clone(),
+                    message: "registry parse failed; built-ins are read-only".into(),
+                },
+            ]))
+            .add_systems(Startup, spawn_settings_shell);
+
+        app.update();
+
+        let rendered = app
+            .world_mut()
+            .query_filtered::<&Text, With<SettingsRecoveryBanner>>()
+            .iter(app.world())
+            .map(|text| text.0.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(rendered.len(), 2);
+        assert!(rendered.iter().any(|text| {
+            text.contains(&config_path.display().to_string())
+                && text.contains("config parse failed; defaults loaded")
+        }));
+        assert!(rendered.iter().any(|text| {
+            text.contains(&registry_path.display().to_string())
+                && text.contains("registry parse failed; built-ins are read-only")
+        }));
+
+        app.world_mut().resource_mut::<SettingsState>().page = SettingsPage::Controls;
+        app.update();
+        assert_eq!(
+            app.world_mut()
+                .query_filtered::<&Text, With<SettingsRecoveryBanner>>()
+                .iter(app.world())
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn recovery_notices_are_not_search_edit_or_navigation_targets() {
+        let message = "unique startup recovery notice";
+        let path = std::path::PathBuf::from("/tmp/unique-recovery.toml");
+        let mut app = App::new();
+        app.insert_resource(SettingsState::default())
+            .insert_resource(crate::session::SettingsBanners(vec![
+                crate::session::SettingsBanner {
+                    path: path.clone(),
+                    message: message.into(),
+                },
+            ]))
+            .add_systems(Startup, spawn_settings_shell);
+
+        app.update();
+
+        let banner = app
+            .world_mut()
+            .query_filtered::<Entity, With<SettingsRecoveryBanner>>()
+            .single(app.world())
+            .expect("one recovery notice");
+        assert!(!app.world().entity(banner).contains::<Button>());
+        assert!(!app.world().entity(banner).contains::<SettingsRowEntity>());
+        assert!(!app.world().entity(banner).contains::<SettingsRowButton>());
+
+        let catalog = crate::search::search_catalog(&dtx_input::InputReadiness::default());
+        assert!(catalog.iter().all(|entry| {
+            !entry.label.contains(message)
+                && !entry.description.contains(message)
+                && !entry.label.contains(&path.display().to_string())
+                && !entry.description.contains(&path.display().to_string())
+        }));
     }
 
     #[test]
