@@ -82,22 +82,37 @@ impl Plugin for GameSettingsPlugin {
 mod tests {
     use std::{
         fs,
-        path::PathBuf,
+        path::{Path, PathBuf},
         time::{SystemTime, UNIX_EPOCH},
     };
 
-    use bevy::input::{keyboard::KeyboardInput, ButtonState};
+    use bevy::input::{ButtonState, keyboard::KeyboardInput};
     use bevy::prelude::*;
-    use dtx_config::settings::{descriptor, SettingId};
+    use dtx_config::settings::{SettingId, descriptor};
     use dtx_core::EChannel;
     use dtx_input::{
         ActiveInputIdentity, ActiveInputProfiles, BindResolver, InputReadiness, KeyCode,
         LiveBindings, SystemVerb, SystemVerbHit, VerbSource,
     };
     use game_shell::navigation::NavGuard;
-    use game_shell::{AppState, EditorSession, NavContext, TransitionRequest};
+    use game_shell::{
+        AppState, CompletedRunContext, EditorSession, NavContext, RunModifiers, SelectedDifficulty,
+        TransitionRequest,
+    };
 
     use super::*;
+
+    #[derive(Resource, Debug, Default)]
+    struct TransitionHistory(Vec<AppState>);
+
+    fn record_transition_history(
+        mut transitions: MessageReader<TransitionRequest>,
+        mut history: ResMut<TransitionHistory>,
+    ) {
+        history
+            .0
+            .extend(transitions.read().map(|request| request.0));
+    }
 
     #[test]
     fn plugin_builds_without_songdb_or_midi() {
@@ -112,23 +127,27 @@ mod tests {
         app.update();
 
         assert!(app.world().get_resource::<state::SettingsState>().is_some());
-        assert!(app
-            .world()
-            .get_resource::<model::SettingsDeepLink>()
-            .is_some());
+        assert!(
+            app.world()
+                .get_resource::<model::SettingsDeepLink>()
+                .is_some()
+        );
         assert!(app.world().get_resource::<dtx_library::SongDb>().is_none());
-        assert!(app
-            .world()
-            .get_resource::<dtx_input::MidiConnected>()
-            .is_none());
-        assert!(app
-            .world()
-            .get_resource::<dtx_input::ActiveInputProfiles>()
-            .is_none());
-        assert!(app
-            .world()
-            .get_resource::<dtx_input::InputReadiness>()
-            .is_none());
+        assert!(
+            app.world()
+                .get_resource::<dtx_input::MidiConnected>()
+                .is_none()
+        );
+        assert!(
+            app.world()
+                .get_resource::<dtx_input::ActiveInputProfiles>()
+                .is_none()
+        );
+        assert!(
+            app.world()
+                .get_resource::<dtx_input::InputReadiness>()
+                .is_none()
+        );
     }
 
     #[test]
@@ -188,6 +207,169 @@ mod tests {
         }
     }
 
+    fn integration_app(storage: session::SettingsStorage, chart_root: &Path) -> App {
+        let chart_path = chart_root.join("sentinel-chart.dtx");
+        let song_db = dtx_library::SongDb {
+            songs: vec![dtx_library::SongInfo {
+                path: chart_path.clone(),
+                title: "Sentinel chart".into(),
+                artist: "Settings isolation".into(),
+                bpm: Some(173.0),
+                dlevel: Some(88),
+                bgm_path: Some(chart_root.join("sentinel.ogg")),
+                preview_path: Some(chart_root.join("preview.ogg")),
+                preview_is_loopable: true,
+                preimage_path: Some(chart_root.join("cover.png")),
+            }],
+            scan_root: Some(chart_root.to_path_buf()),
+            latest_scan: dtx_library::ScanReport {
+                directories: 1,
+                discovered: 1,
+                loaded: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut active_chart = gameplay_drums::resources::ActiveChart::default();
+        active_chart.source_path = Some(chart_path);
+        active_chart.chart.metadata.title = Some("Active sentinel chart".into());
+        active_chart.chart.metadata.artist = Some("Performance sentinel".into());
+        let performance = gameplay_drums::perf_common::PerformanceStageState {
+            just_started_update: false,
+            compact_mode: true,
+            current_song: Some(gameplay_drums::perf_common::PerformanceSongInfo {
+                title: "Active sentinel chart".into(),
+                artist: "Performance sentinel".into(),
+                duration_ms: 123_456,
+            }),
+            confirmed_difficulty: 4,
+            ..Default::default()
+        };
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .insert_state(AppState::Settings)
+            .insert_resource(storage)
+            .insert_resource(song_db)
+            .insert_resource(InputReadiness::default())
+            .insert_resource(ActiveInputProfiles::default())
+            .insert_resource(ActiveInputIdentity::default())
+            .insert_resource(BindResolver::default())
+            .insert_resource(LiveBindings::default())
+            .insert_resource(dtx_ui::AccessibilityPolicy::default())
+            .insert_resource(EditorSession(true))
+            .insert_resource(SelectedDifficulty(4))
+            .insert_resource(CompletedRunContext::normal(
+                0.75,
+                RunModifiers { no_fail: true },
+            ))
+            .insert_resource(active_chart)
+            .insert_resource(gameplay_drums::autoplay::AutoplayEnabled(true))
+            .insert_resource(gameplay_drums::editor::EditorOpen(true))
+            .insert_resource(performance)
+            .init_resource::<TransitionHistory>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<SystemVerbHit>()
+            .add_message::<TransitionRequest>()
+            .add_plugins(game_shell::navigation::plugin)
+            .add_plugins(GameSettingsPlugin)
+            .add_systems(Last, record_transition_history);
+        app.update();
+        app
+    }
+
+    fn assert_chart_and_run_sentinels(app: &App, chart_root: &Path) {
+        let songs = &app.world().resource::<dtx_library::SongDb>();
+        assert_eq!(songs.scan_root.as_deref(), Some(chart_root));
+        assert_eq!(songs.songs.len(), 1);
+        assert_eq!(songs.songs[0].path, chart_root.join("sentinel-chart.dtx"));
+        assert_eq!(
+            *app.world().resource::<SelectedDifficulty>(),
+            SelectedDifficulty(4)
+        );
+        assert_eq!(
+            *app.world().resource::<CompletedRunContext>(),
+            CompletedRunContext::normal(0.75, RunModifiers { no_fail: true })
+        );
+        assert!(app.world().resource::<EditorSession>().0);
+        let active_chart = app
+            .world()
+            .resource::<gameplay_drums::resources::ActiveChart>();
+        assert_eq!(
+            active_chart.source_path.as_deref(),
+            Some(chart_root.join("sentinel-chart.dtx").as_path())
+        );
+        assert_eq!(
+            active_chart.chart.metadata.title.as_deref(),
+            Some("Active sentinel chart")
+        );
+        assert!(
+            app.world()
+                .resource::<gameplay_drums::autoplay::AutoplayEnabled>()
+                .0
+        );
+        assert!(
+            app.world()
+                .resource::<gameplay_drums::editor::EditorOpen>()
+                .0
+        );
+        let performance = app
+            .world()
+            .resource::<gameplay_drums::perf_common::PerformanceStageState>();
+        assert!(!performance.just_started_update);
+        assert!(performance.compact_mode);
+        assert_eq!(performance.confirmed_difficulty, 4);
+        assert_eq!(
+            performance
+                .current_song
+                .as_ref()
+                .map(|song| song.duration_ms),
+            Some(123_456)
+        );
+        assert_eq!(
+            *app.world().resource::<State<AppState>>().get(),
+            AppState::Settings
+        );
+    }
+
+    fn current_approvals(app: &App) -> Vec<exit::SettingsExitTarget> {
+        app.world()
+            .resource::<Messages<exit::SettingsExitApproved>>()
+            .iter_current_update_messages()
+            .map(|approved| approved.0)
+            .collect()
+    }
+
+    fn current_transitions(app: &App) -> Vec<AppState> {
+        app.world().resource::<TransitionHistory>().0.clone()
+    }
+
+    fn dirty_all_domains_for_exit(app: &mut App) {
+        let mut draft = app.world_mut().resource_mut::<draft::SettingsDraft>();
+        draft.config.draft.accessibility.reduce_motion =
+            !draft.config.entry.accessibility.reduce_motion;
+        let keyboard_name = draft.keyboard_registry.draft.active.clone();
+        draft
+            .keyboard_registry
+            .draft
+            .profiles
+            .get_mut(&keyboard_name)
+            .expect("editable keyboard")
+            .add_key(EChannel::Snare, KeyCode::F24);
+        let midi_name = draft.midi_registry.draft.active.clone();
+        let midi = draft
+            .midi_registry
+            .draft
+            .profiles
+            .get_mut(&midi_name)
+            .expect("editable MIDI");
+        midi.velocity_threshold = if midi.velocity_threshold == 127 {
+            126
+        } else {
+            midi.velocity_threshold + 1
+        };
+        assert_eq!(draft.dirty_count(), 3);
+    }
+
     fn type_search(app: &mut App, text: &str) {
         for character in text.chars() {
             app.world_mut().write_message(raw_key(
@@ -223,34 +405,14 @@ mod tests {
         let keyboard_failure_path = root.join("keyboard-write-failure");
         fs::create_dir_all(&keyboard_failure_path).expect("create deterministic failing target");
 
-        let mut app = App::new();
-        app.add_plugins(bevy::state::app::StatesPlugin)
-            .insert_state(AppState::Settings)
-            .insert_resource(storage)
-            .insert_resource(dtx_library::SongDb::default())
-            .insert_resource(InputReadiness::default())
-            .insert_resource(ActiveInputProfiles::default())
-            .insert_resource(ActiveInputIdentity::default())
-            .insert_resource(BindResolver::default())
-            .insert_resource(LiveBindings::default())
-            .insert_resource(EditorSession::default())
-            .init_resource::<ButtonInput<KeyCode>>()
-            .add_message::<SystemVerbHit>()
-            .add_message::<TransitionRequest>()
-            .add_plugins(game_shell::navigation::plugin)
-            .add_plugins(GameSettingsPlugin);
-        app.update();
+        let mut app = integration_app(storage.clone(), &root);
 
         let draft = app.world().resource::<draft::SettingsDraft>();
         assert_eq!(draft.dirty_domains(), []);
         assert!(draft.active_keyboard_draft().is_some());
         assert!(draft.active_midi_draft().is_some());
         assert!(app.world().resource::<InputReadiness>().keyboard_ready);
-        assert!(app
-            .world()
-            .resource::<dtx_library::SongDb>()
-            .songs
-            .is_empty());
+        assert_chart_and_run_sentinels(&app, &root);
 
         app.world_mut()
             .write_message(pages::controls::ActivateProfileRow(model::RowId(
@@ -264,13 +426,14 @@ mod tests {
             .draft
             .active
             .clone();
-        assert!(app
-            .world()
-            .resource::<draft::SettingsDraft>()
-            .keyboard_registry
-            .draft
-            .profiles
-            .contains_key(&editable_keyboard));
+        assert!(
+            app.world()
+                .resource::<draft::SettingsDraft>()
+                .keyboard_registry
+                .draft
+                .profiles
+                .contains_key(&editable_keyboard)
+        );
 
         app.world_mut().write_message(capture::BeginBindingCapture {
             target: rows::BindingTarget::KeyboardSystem(SystemVerb::Confirm),
@@ -286,22 +449,24 @@ mod tests {
             bevy::input::keyboard::Key::Character("q".into()),
         ));
         app.update();
-        assert!(!app
-            .world()
-            .resource::<capture::BindingCaptureState>()
-            .is_open());
+        assert!(
+            !app.world()
+                .resource::<capture::BindingCaptureState>()
+                .is_open()
+        );
         assert_eq!(
             app.world()
                 .resource::<draft::SettingsDraft>()
                 .dirty_domains(),
             [draft::SettingsDomain::KeyboardRegistry]
         );
-        assert!(app
-            .world()
-            .resource::<draft::SettingsDraft>()
-            .draft_resolver()
-            .system_for_key(KeyCode::KeyQ)
-            .any(|verb| verb == SystemVerb::Confirm));
+        assert!(
+            app.world()
+                .resource::<draft::SettingsDraft>()
+                .draft_resolver()
+                .system_for_key(KeyCode::KeyQ)
+                .any(|verb| verb == SystemVerb::Confirm)
+        );
         assert_eq!(
             app.world()
                 .resource::<BindResolver>()
@@ -356,41 +521,43 @@ mod tests {
             threshold_before.saturating_add(1)
         );
 
-        // PR6 intentionally has no Audio page yet. Exercise the shared Task 3
+        // PR6 intentionally has no later config pages yet. Exercise the shared Task 3
         // descriptor/row dispatcher directly so this integration test does not
         // invent a PR7 search target while still crossing the production edit
         // boundary.
-        let master_volume = descriptor(SettingId::MasterVolume);
-        let master_volume_row = model::SettingsRow {
-            id: model::RowId(master_volume.id.key()),
-            label: master_volume.label.into(),
-            value: (master_volume.value)(
+        let reduce_motion = descriptor(SettingId::ReduceMotion);
+        let reduce_motion_row = model::SettingsRow {
+            id: model::RowId(reduce_motion.id.key()),
+            label: reduce_motion.label.into(),
+            value: (reduce_motion.value)(
                 &app.world().resource::<draft::SettingsDraft>().config.draft,
             ),
-            description: master_volume.description.into(),
-            keywords: master_volume.keywords.to_vec(),
-            kind: model::SettingsRowKind::Slider,
+            description: reduce_motion.description.into(),
+            keywords: reduce_motion.keywords.to_vec(),
+            kind: model::SettingsRowKind::Toggle,
             availability: model::RowAvailability::Enabled,
-            source: model::SettingsRowSource::Config(master_volume.id),
-            preview_effect: model::PreviewEffect::Volume,
+            source: model::SettingsRowSource::Config(reduce_motion.id),
+            preview_effect: model::PreviewEffect::Accessibility,
         };
-        let committed_master_volume = app
+        let committed_reduce_motion = app
             .world()
             .resource::<draft::SettingsDraft>()
             .config
             .entry
-            .audio
-            .master_volume;
+            .accessibility
+            .reduce_motion;
         assert_eq!(
             rows::dispatch_row_command(
-                &master_volume_row,
+                &reduce_motion_row,
                 rows::RowCommand::Adjust {
-                    delta: -1,
+                    delta: 1,
                     coarse: false,
                 },
                 &mut app.world_mut().resource_mut::<draft::SettingsDraft>(),
             ),
-            Ok(rows::RowOutcome::Preview(model::PreviewEffect::Volume))
+            Ok(rows::RowOutcome::Preview(
+                model::PreviewEffect::Accessibility
+            ))
         );
         assert_eq!(
             app.world()
@@ -404,8 +571,8 @@ mod tests {
         );
         let draft = app.world().resource::<draft::SettingsDraft>();
         assert_eq!(
-            draft.config.entry.audio.master_volume,
-            committed_master_volume
+            draft.config.entry.accessibility.reduce_motion,
+            committed_reduce_motion
         );
         assert_eq!(
             app.world().resource::<ActiveInputProfiles>().midi,
@@ -418,6 +585,11 @@ mod tests {
                 .count(),
             0
         );
+        assert_ne!(
+            *app.world().resource::<dtx_ui::AccessibilityPolicy>(),
+            dtx_ui::AccessibilityPolicy::from(&draft.config.draft.accessibility)
+        );
+        assert!(!retry_keyboard_path.exists());
 
         app.world_mut()
             .resource_mut::<session::SettingsStorage>()
@@ -443,88 +615,128 @@ mod tests {
         );
         assert!(app.world().resource::<exit::DirtyExitModal>().open);
         assert!(!app.world().resource::<exit::DirtyExitModal>().apply_waiting);
+        assert!(current_approvals(&app).is_empty());
+        assert!(current_transitions(&app).is_empty());
+        assert_chart_and_run_sentinels(&app, &root);
+        {
+            let draft = app.world().resource::<draft::SettingsDraft>();
+            assert_eq!(dtx_config::load(&storage.config), draft.config.entry);
+            assert_eq!(draft.config.entry, draft.config.draft);
+            assert_eq!(
+                *app.world().resource::<dtx_ui::AccessibilityPolicy>(),
+                dtx_ui::AccessibilityPolicy::from(&draft.config.entry.accessibility)
+            );
+            assert_eq!(draft.midi_registry.entry, draft.midi_registry.draft);
+            assert_eq!(
+                app.world().resource::<ActiveInputProfiles>().midi,
+                dtx_input::resolver::active_midi_profile(&draft.midi_registry.entry)
+            );
+            assert_eq!(
+                app.world().resource::<ActiveInputProfiles>().keyboard,
+                dtx_input::resolver::active_keyboard_profile(&draft.keyboard_registry.entry)
+            );
+            match dtx_input::profiles::load_midi_registry(
+                &storage.midi_registry,
+                &storage.legacy_bindings,
+            ) {
+                dtx_input::profiles::RegistryStartup::Ready(registry) => {
+                    assert_eq!(registry, draft.midi_registry.entry);
+                }
+                _ => panic!("saved MIDI registry must reload as ready"),
+            }
+        }
+        assert!(storage.config.is_file());
+        assert!(storage.midi_registry.is_file());
+        assert!(!retry_keyboard_path.exists());
         assert_eq!(
-            *app.world().resource::<State<AppState>>().get(),
-            AppState::Settings
+            app.world()
+                .resource::<BindResolver>()
+                .system_for_key(KeyCode::KeyQ)
+                .count(),
+            0
         );
 
         app.world_mut()
             .resource_mut::<session::SettingsStorage>()
             .keyboard_registry = retry_keyboard_path;
-        app.world_mut().write_message(persistence::ApplySettings);
-        app.update();
+        routed_verb(&mut app, SystemVerb::Confirm, VerbSource::Midi);
         assert_eq!(
             app.world()
                 .resource::<draft::SettingsDraft>()
                 .dirty_domains(),
             []
         );
-        assert!(app
-            .world()
-            .resource::<BindResolver>()
-            .system_for_key(KeyCode::KeyQ)
-            .any(|verb| verb == SystemVerb::Confirm));
-
-        routed_verb(&mut app, SystemVerb::Back, VerbSource::Midi);
+        assert!(
+            app.world()
+                .resource::<BindResolver>()
+                .system_for_key(KeyCode::KeyQ)
+                .any(|verb| verb == SystemVerb::Confirm)
+        );
         assert!(!app.world().resource::<exit::DirtyExitModal>().open);
-        {
-            let mut draft = app.world_mut().resource_mut::<draft::SettingsDraft>();
-            draft.config.draft.audio.master_volume = 0.15;
-            let keyboard_name = draft.keyboard_registry.draft.active.clone();
-            draft
-                .keyboard_registry
-                .draft
-                .profiles
-                .get_mut(&keyboard_name)
-                .expect("editable keyboard")
-                .add_key(EChannel::Snare, KeyCode::F24);
-            let midi_name = draft.midi_registry.draft.active.clone();
-            draft
-                .midi_registry
-                .draft
-                .profiles
-                .get_mut(&midi_name)
-                .expect("editable MIDI")
-                .velocity_threshold = threshold_before;
-        }
         assert_eq!(
-            app.world().resource::<draft::SettingsDraft>().dirty_count(),
+            current_approvals(&app),
+            vec![exit::SettingsExitTarget::Home]
+        );
+        assert_eq!(current_transitions(&app), vec![AppState::Title]);
+        assert_chart_and_run_sentinels(&app, &root);
+        match dtx_input::profiles::load_keyboard_registry(
+            &storage.keyboard_registry,
+            &storage.legacy_bindings,
+        ) {
+            dtx_input::profiles::RegistryStartup::Ready(registry) => assert_eq!(
+                registry,
+                app.world()
+                    .resource::<draft::SettingsDraft>()
+                    .keyboard_registry
+                    .entry
+            ),
+            _ => panic!("retried keyboard registry must reload as ready"),
+        }
+
+        // Approval is terminal for this app session. Start a real fresh entry
+        // before exercising Keep and Discard so no post-approval input is sent.
+        drop(app);
+        let mut exit_app = integration_app(storage.clone(), &root);
+        dirty_all_domains_for_exit(&mut exit_app);
+        routed_verb(&mut exit_app, SystemVerb::Back, VerbSource::Midi);
+        assert!(exit_app.world().resource::<exit::DirtyExitModal>().open);
+        routed_verb(&mut exit_app, SystemVerb::Back, VerbSource::Midi);
+        assert_eq!(
+            exit_app
+                .world()
+                .resource::<draft::SettingsDraft>()
+                .dirty_count(),
             3
         );
-        routed_verb(&mut app, SystemVerb::Back, VerbSource::Midi);
-        assert!(app.world().resource::<exit::DirtyExitModal>().open);
-        routed_verb(&mut app, SystemVerb::NavigateDown, VerbSource::Midi);
-        assert_eq!(app.world().resource::<exit::DirtyExitModal>().selected, 1);
-        routed_verb(&mut app, SystemVerb::Confirm, VerbSource::Midi);
+        assert!(!exit_app.world().resource::<exit::DirtyExitModal>().open);
+        assert!(current_approvals(&exit_app).is_empty());
+        assert!(current_transitions(&exit_app).is_empty());
+        assert_chart_and_run_sentinels(&exit_app, &root);
+
+        routed_verb(&mut exit_app, SystemVerb::Back, VerbSource::Midi);
+        assert!(exit_app.world().resource::<exit::DirtyExitModal>().open);
+        routed_verb(&mut exit_app, SystemVerb::NavigateDown, VerbSource::Midi);
         assert_eq!(
-            app.world().resource::<draft::SettingsDraft>().dirty_count(),
+            exit_app.world().resource::<exit::DirtyExitModal>().selected,
+            1
+        );
+        routed_verb(&mut exit_app, SystemVerb::Confirm, VerbSource::Midi);
+        assert_eq!(
+            exit_app
+                .world()
+                .resource::<draft::SettingsDraft>()
+                .dirty_count(),
             0
         );
-        assert!(!app.world().resource::<exit::DirtyExitModal>().open);
-        assert!(app
-            .world()
-            .resource::<Messages<exit::SettingsExitApproved>>()
-            .iter_current_update_messages()
-            .any(|approved| approved.0 == exit::SettingsExitTarget::Home));
+        assert!(!exit_app.world().resource::<exit::DirtyExitModal>().open);
         assert_eq!(
-            app.world()
-                .resource::<Messages<TransitionRequest>>()
-                .iter_current_update_messages()
-                .map(|request| request.0)
-                .collect::<Vec<_>>(),
-            vec![AppState::Title]
+            current_approvals(&exit_app),
+            vec![exit::SettingsExitTarget::Home]
         );
-        assert!(!app.world().resource::<EditorSession>().0);
-        assert!(app
-            .world()
-            .resource::<dtx_library::SongDb>()
-            .songs
-            .is_empty());
-        assert_eq!(
-            *app.world().resource::<State<AppState>>().get(),
-            AppState::Settings
-        );
+        assert_eq!(current_transitions(&exit_app), vec![AppState::Title]);
+        assert_chart_and_run_sentinels(&exit_app, &root);
 
+        drop(exit_app);
         fs::remove_dir_all(root).expect("remove integration storage");
     }
 }
