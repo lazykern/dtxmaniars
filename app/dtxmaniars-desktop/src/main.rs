@@ -158,3 +158,59 @@ fn log_config_summary(policy: Res<dtx_ui::AccessibilityPolicy>) {
         policy.background_motion(),
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_overlay_survives_composed_navigation_publishers() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::asset::AssetPlugin::default(),
+            bevy::input::InputPlugin,
+            bevy::state::app::StatesPlugin,
+        ))
+        .add_plugins(dtx_audio::plugin)
+        .add_plugins(dtx_timing::plugin)
+        .add_plugins(GameShellPlugin)
+        .add_plugins(GameSettingsPlugin)
+        .init_resource::<EGameMode>()
+        .add_plugins(DrumsPlugin);
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Title);
+        app.update();
+        app.update();
+        assert_eq!(
+            app.world().resource::<game_shell::NavContextStack>().top(),
+            Some(game_shell::NavContext::Home)
+        );
+
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Settings);
+        app.update();
+        assert_eq!(
+            app.world().resource::<game_shell::NavContextStack>().top(),
+            Some(game_shell::NavContext::SettingsTabs),
+            "Settings must replace the stale transitional Home base"
+        );
+
+        app.world_mut()
+            .resource_mut::<game_settings::state::SettingsState>()
+            .focus = game_settings::state::SettingsFocus::Rows { index: 0 };
+        app.world_mut()
+            .resource_mut::<game_shell::NavContextStack>()
+            .push(game_shell::NavContext::ModalDialog);
+
+        app.update();
+
+        assert_eq!(
+            app.world().resource::<game_shell::NavContextStack>().top(),
+            Some(game_shell::NavContext::ModalDialog),
+            "the transitional drums publisher must yield to Settings ownership"
+        );
+    }
+}

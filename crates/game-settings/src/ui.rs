@@ -561,8 +561,16 @@ fn sync_category_layout(
     };
     let overflow = category_overflow(category_layout(window.width()));
     for mut node in &mut viewports {
-        node.overflow = overflow;
+        set_category_overflow(&mut node, overflow);
     }
+}
+
+fn set_category_overflow(node: &mut Node, overflow: Overflow) -> bool {
+    if node.overflow == overflow {
+        return false;
+    }
+    node.overflow = overflow;
+    true
 }
 
 fn reveal_selected_tab(
@@ -886,5 +894,17 @@ mod tests {
                 .count(),
             3
         );
+    }
+
+    #[test]
+    fn category_overflow_write_is_skipped_on_the_same_breakpoint() {
+        let mut node = Node {
+            overflow: Overflow::scroll_x(),
+            ..default()
+        };
+
+        assert!(!set_category_overflow(&mut node, Overflow::scroll_x()));
+        assert!(set_category_overflow(&mut node, Overflow::visible()));
+        assert_eq!(node.overflow, Overflow::visible());
     }
 }
