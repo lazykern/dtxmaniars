@@ -38,6 +38,18 @@ pub enum RegistryLoadError {
     Invalid { path: PathBuf, reason: String },
 }
 
+impl RegistryLoadError {
+    /// Path whose contents or metadata caused this load failure.
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Read { path, .. }
+            | Self::Parse { path, .. }
+            | Self::UnsupportedVersion { path, .. }
+            | Self::Invalid { path, .. } => path,
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum RegistryIoError {
     #[error("cannot serialize profile registry: {0}")]

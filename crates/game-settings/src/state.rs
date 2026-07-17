@@ -1,6 +1,7 @@
 //! Ephemeral presentation state for the chart-independent Settings screen.
 
 use bevy::prelude::*;
+use game_shell::{NavContext, NavContextStack};
 
 use crate::model::SettingsPage;
 use crate::session::{load_settings_session, SettingsBanners, SettingsStorage};
@@ -41,8 +42,15 @@ pub(super) fn enter_settings(
     mut commands: Commands,
     storage: Res<SettingsStorage>,
     mut state: ResMut<SettingsState>,
+    mut stack: ResMut<NavContextStack>,
+    mut raw_input_owned: Option<ResMut<dtx_input::RawInputOwned>>,
 ) {
     *state = SettingsState::default();
+    stack.pop(NavContext::ModalDialog);
+    stack.pop(NavContext::BindingCapture);
+    if let Some(raw_input_owned) = raw_input_owned.as_deref_mut() {
+        raw_input_owned.0 = false;
+    }
     let loaded = load_settings_session(&storage);
     commands.insert_resource(loaded.draft);
     commands.insert_resource(loaded.access);

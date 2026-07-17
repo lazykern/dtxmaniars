@@ -87,15 +87,16 @@ fn keyboard_startup(
             )
         }
         RegistryStartup::ReadOnlyBuiltins(error) => {
+            let source_path = error.path().to_path_buf();
             let message = error.to_string();
             (
                 keyboard_registry(),
                 RegistryAccess::ReadOnly {
-                    path: path.to_path_buf(),
+                    path: source_path.clone(),
                     reason: message.clone(),
                 },
                 Some(SettingsBanner {
-                    path: path.to_path_buf(),
+                    path: source_path,
                     message,
                 }),
             )
@@ -131,15 +132,16 @@ fn midi_startup(
             )
         }
         RegistryStartup::ReadOnlyBuiltins(error) => {
+            let source_path = error.path().to_path_buf();
             let message = error.to_string();
             (
                 midi_registry(),
                 RegistryAccess::ReadOnly {
-                    path: path.to_path_buf(),
+                    path: source_path.clone(),
                     reason: message.clone(),
                 },
                 Some(SettingsBanner {
-                    path: path.to_path_buf(),
+                    path: source_path,
                     message,
                 }),
             )
@@ -212,8 +214,8 @@ mod tests {
 
         assert_eq!(loaded.draft.keyboard_registry.entry, keyboard_registry());
         assert!(matches!(
-            loaded.access.keyboard,
-            RegistryAccess::ReadOnly { .. }
+            &loaded.access.keyboard,
+            RegistryAccess::ReadOnly { path, .. } if path == &paths.keyboard_registry
         ));
         assert_eq!(loaded.access.midi, RegistryAccess::Writable);
         assert!(loaded.banners.iter().any(|banner| {
@@ -231,9 +233,37 @@ mod tests {
         assert_eq!(loaded.draft.midi_registry.entry, midi_registry());
         assert_eq!(loaded.access.keyboard, RegistryAccess::Writable);
         assert!(matches!(
-            loaded.access.midi,
-            RegistryAccess::ReadOnly { .. }
+            &loaded.access.midi,
+            RegistryAccess::ReadOnly { path, .. } if path == &paths.midi_registry
         ));
+    }
+
+    #[test]
+    fn malformed_legacy_source_reports_legacy_path_for_both_registries() {
+        let paths = fixture_paths("malformed-legacy");
+        fs::write(&paths.legacy_bindings, "version = [[[").expect("fixture writes");
+
+        let loaded = load_settings_session(&paths);
+
+        assert!(matches!(
+            &loaded.access.keyboard,
+            RegistryAccess::ReadOnly { path, .. } if path == &paths.legacy_bindings
+        ));
+        assert!(matches!(
+            &loaded.access.midi,
+            RegistryAccess::ReadOnly { path, .. } if path == &paths.legacy_bindings
+        ));
+        assert_eq!(
+            loaded
+                .banners
+                .iter()
+                .filter(|banner| banner.path == paths.legacy_bindings)
+                .count(),
+            2
+        );
+        assert!(!loaded.banners.iter().any(|banner| {
+            banner.path == paths.keyboard_registry || banner.path == paths.midi_registry
+        }));
     }
 
     #[test]
@@ -256,8 +286,8 @@ mod tests {
         let loaded = load_settings_session(&paths);
 
         assert!(matches!(
-            loaded.access.keyboard,
-            RegistryAccess::ReadOnly { .. }
+            &loaded.access.keyboard,
+            RegistryAccess::ReadOnly { path, .. } if path == &paths.keyboard_registry
         ));
         assert!(loaded
             .banners
@@ -293,5 +323,57 @@ mod tests {
             .world()
             .get_resource::<dtx_input::MidiConnected>()
             .is_none());
+    }
+
+    #[test]
+    fn entering_settings_resets_only_settings_owned_overlays_and_raw_input() {
+        let paths = fixture_paths("enter-overlay-reset");
+        let mut stack = game_shell::NavContextStack::default();
+        stack.push(game_shell::NavContext::Home);
+        stack.push(game_shell::NavContext::ModalDialog);
+        stack.push(game_shell::NavContext::BindingCapture);
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .insert_state(game_shell::AppState::Title)
+            .insert_resource(stack)
+            .insert_resource(dtx_input::RawInputOwned(true))
+            .add_message::<game_shell::NavAction>()
+            .add_message::<game_shell::TransitionRequest>()
+            .insert_resource(paths)
+            .add_plugins(crate::GameSettingsPlugin);
+        app.world_mut()
+            .resource_mut::<NextState<game_shell::AppState>>()
+            .set(game_shell::AppState::Settings);
+
+        app.update();
+
+        assert_eq!(
+            *app.world().resource::<dtx_input::RawInputOwned>(),
+            dtx_input::RawInputOwned(false)
+        );
+        assert_eq!(
+            *app.world().resource::<crate::state::SettingsState>(),
+            crate::state::SettingsState::default()
+        );
+        assert!(app
+            .world()
+            .get_resource::<crate::draft::SettingsDraft>()
+            .is_some());
+        assert!(app.world().get_resource::<SettingsAccess>().is_some());
+        assert!(app.world().get_resource::<SettingsBanners>().is_some());
+
+        let mut stack = app
+            .world_mut()
+            .resource_mut::<game_shell::NavContextStack>();
+        stack.pop(game_shell::NavContext::SettingsTabs);
+        stack.pop(game_shell::NavContext::SettingsRows);
+        stack.pop(game_shell::NavContext::SettingsEdit);
+        assert_eq!(stack.top(), Some(game_shell::NavContext::Home));
+        stack.pop(game_shell::NavContext::Home);
+        assert_eq!(
+            stack.top(),
+            None,
+            "Settings overlays must not remain hidden"
+        );
     }
 }

@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use bevy::prelude::Resource;
 use dtx_config::{settings::validate_config, Config};
 use dtx_input::{
@@ -130,6 +132,21 @@ pub struct DomainValidationError {
 
 /// Validate all three drafts without performing any writes.
 pub fn validate_settings_draft(value: &SettingsDraft) -> Result<(), Vec<DomainValidationError>> {
+    validate_settings_draft_with_paths(
+        value,
+        &dtx_input::resolver::keyboard_registry_path(),
+        &dtx_input::resolver::midi_registry_path(),
+    )
+}
+
+/// Validate all three drafts against caller-owned registry paths. Apply passes
+/// the paths from its storage contract so errors name the files the attempted
+/// transaction would use, without making drafts depend on session ownership.
+pub fn validate_settings_draft_with_paths(
+    value: &SettingsDraft,
+    keyboard_path: &Path,
+    midi_path: &Path,
+) -> Result<(), Vec<DomainValidationError>> {
     let mut errors = Vec::new();
 
     if let Err(config_errors) = validate_config(&value.config.draft) {
@@ -144,8 +161,7 @@ pub fn validate_settings_draft(value: &SettingsDraft) -> Result<(), Vec<DomainVa
         );
     }
 
-    let keyboard_path = dtx_input::resolver::keyboard_registry_path();
-    if let Err(error) = validate_keyboard_registry(&keyboard_path, &value.keyboard_registry.draft) {
+    if let Err(error) = validate_keyboard_registry(keyboard_path, &value.keyboard_registry.draft) {
         errors.push(DomainValidationError {
             domain: SettingsDomain::KeyboardRegistry,
             row: None,
@@ -159,8 +175,7 @@ pub fn validate_settings_draft(value: &SettingsDraft) -> Result<(), Vec<DomainVa
         });
     }
 
-    let midi_path = dtx_input::resolver::midi_registry_path();
-    if let Err(error) = validate_midi_registry(&midi_path, &value.midi_registry.draft) {
+    if let Err(error) = validate_midi_registry(midi_path, &value.midi_registry.draft) {
         errors.push(DomainValidationError {
             domain: SettingsDomain::MidiRegistry,
             row: None,
@@ -183,6 +198,8 @@ pub fn validate_settings_draft(value: &SettingsDraft) -> Result<(), Vec<DomainVa
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use bevy::input::keyboard::KeyCode;
     use dtx_config::Config;
     use dtx_core::EChannel;
@@ -282,5 +299,38 @@ mod tests {
                 .map(|profile| profile.port.clone()),
             Some(None)
         );
+    }
+
+    #[test]
+    fn aggregate_registry_validation_reports_the_supplied_storage_paths() {
+        let mut draft =
+            SettingsDraft::from_entries(Config::default(), keyboard_registry(), midi_registry());
+        draft.keyboard_registry.draft.active = "missing-keyboard".into();
+        draft.midi_registry.draft.active = "missing-midi".into();
+        let keyboard_path = Path::new("/custom/settings/keyboard.toml");
+        let midi_path = Path::new("/custom/settings/midi.toml");
+
+        let errors = validate_settings_draft_with_paths(&draft, keyboard_path, midi_path)
+            .expect_err("invalid registries must fail");
+
+        assert!(errors.iter().any(|error| {
+            error.domain == SettingsDomain::KeyboardRegistry
+                && error.message.contains(&keyboard_path.display().to_string())
+        }));
+        assert!(errors.iter().any(|error| {
+            error.domain == SettingsDomain::MidiRegistry
+                && error.message.contains(&midi_path.display().to_string())
+        }));
+        assert!(!errors.iter().any(|error| {
+            error.message.contains(
+                &dtx_input::resolver::keyboard_registry_path()
+                    .display()
+                    .to_string(),
+            ) || error.message.contains(
+                &dtx_input::resolver::midi_registry_path()
+                    .display()
+                    .to_string(),
+            )
+        }));
     }
 }
