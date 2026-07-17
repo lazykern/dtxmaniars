@@ -2,12 +2,15 @@
 
 use bevy::prelude::*;
 use game_shell::{
-    request_transition, AppState, NavAction, NavContext, NavContextStack, NavRouterSet,
-    NavStackRefineSet, SystemVerb, TransitionRequest,
+    AppState, NavAction, NavContext, NavContextStack, NavRouterSet, NavStackRefineSet, SystemVerb,
 };
 
 use crate::{
     model::{RowAvailability, RowId, SettingsPage, SettingsRow, SettingsRowKind},
+    rows::{
+        dispatch_row_command_with_snapshot, preview_for_draft, PreviewChanged, RowCommand,
+        RowOutcome, SettingsEditSnapshot,
+    },
     state::SettingsState,
 };
 
@@ -223,12 +226,17 @@ fn pop_settings_contexts(stack: &mut NavContextStack) {
 }
 
 /// Consume routed semantic actions for the active Settings focus layer.
+#[allow(clippy::too_many_arguments)]
 pub fn consume_settings_navigation(
     mut actions: MessageReader<NavAction>,
     stack: Res<NavContextStack>,
     mut state: ResMut<SettingsState>,
     readiness: Option<Res<dtx_input::InputReadiness>>,
-    mut transitions: MessageWriter<TransitionRequest>,
+    mut draft: Option<ResMut<crate::draft::SettingsDraft>>,
+    mut snapshot: ResMut<SettingsEditSnapshot>,
+    mut previews: MessageWriter<PreviewChanged>,
+    mut exits: MessageWriter<crate::exit::SettingsExitRequest>,
+    mut deep_link: ResMut<crate::model::SettingsDeepLink>,
 ) {
     let fallback = dtx_input::InputReadiness::default();
     let readiness = readiness.as_deref().unwrap_or(&fallback);
@@ -243,8 +251,43 @@ pub fn consume_settings_navigation(
             continue;
         }
         let rows = crate::pages::rows(state.page, readiness);
-        if reduce_navigation(&mut state, &rows, *action) == SettingsNavEffect::ExitHome {
-            request_transition(&mut transitions, AppState::Title);
+        let effect = reduce_navigation(&mut state, &rows, *action);
+        if effect == SettingsNavEffect::ExitHome {
+            exits.write(crate::exit::SettingsExitRequest(
+                crate::exit::SettingsExitTarget::Home,
+            ));
+            continue;
+        }
+        let Some(draft) = draft.as_deref_mut() else {
+            continue;
+        };
+        let (row_id, command) = match effect {
+            SettingsNavEffect::Invoke(row) => (row, RowCommand::Activate),
+            SettingsNavEffect::Adjust { row, delta, coarse } => {
+                snapshot.begin(row, draft);
+                (row, RowCommand::Adjust { delta, coarse })
+            }
+            SettingsNavEffect::AcceptEdit(row) => (row, RowCommand::AcceptEdit),
+            SettingsNavEffect::CancelEdit(row) => (row, RowCommand::CancelEdit),
+            SettingsNavEffect::None | SettingsNavEffect::ExitHome => continue,
+        };
+        let Some(row) = rows.iter().find(|row| row.id == row_id) else {
+            continue;
+        };
+        let Ok(outcome) = dispatch_row_command_with_snapshot(row, command, draft, &mut snapshot)
+        else {
+            continue;
+        };
+        match outcome {
+            RowOutcome::Preview(effect) => {
+                previews.write(preview_for_draft(effect, draft));
+            }
+            RowOutcome::Navigate(target) => {
+                deep_link.0 = Some(target);
+                state.page = target.page;
+                state.focus = SettingsFocus::Tabs;
+            }
+            RowOutcome::None | RowOutcome::Invoke(_) | RowOutcome::BeginCapture(_) => {}
         }
     }
 }

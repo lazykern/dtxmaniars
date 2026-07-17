@@ -132,6 +132,8 @@ pub enum PreviewEffect {
 pub struct SettingsRow {
     pub id: RowId,
     pub label: String,
+    /// Current draft value rendered independently from the stable label.
+    pub value: String,
     pub description: String,
     pub keywords: Vec<&'static str>,
     pub kind: SettingsRowKind,
@@ -145,6 +147,7 @@ impl SettingsRow {
         Self {
             id,
             label: label.into(),
+            value: String::new(),
             description: String::new(),
             keywords: Vec::new(),
             kind: SettingsRowKind::ReadOnlyStatus,
@@ -160,6 +163,7 @@ impl SettingsRow {
         Self {
             id,
             label: label.into(),
+            value: String::new(),
             description: String::new(),
             keywords: Vec::new(),
             kind: SettingsRowKind::Action,
