@@ -281,6 +281,7 @@ pub(super) fn apply_settings_messages(
     mut identity: Option<ResMut<ActiveInputIdentity>>,
     mut resolver: Option<ResMut<BindResolver>>,
     mut live: Option<ResMut<LiveBindings>>,
+    mut previews: Option<MessageWriter<crate::rows::PreviewChanged>>,
 ) {
     if requests.read().count() == 0 {
         return;
@@ -312,6 +313,9 @@ pub(super) fn apply_settings_messages(
         resolver.as_deref_mut(),
         live.as_deref_mut(),
     );
+    if let Some(previews) = previews.as_mut() {
+        previews.write_batch(crate::rows::restore_entry_previews(draft));
+    }
 }
 
 #[cfg(test)]
@@ -671,6 +675,7 @@ mod tests {
 
         let mut app = App::new();
         app.add_message::<ApplySettings>()
+            .add_message::<crate::rows::PreviewChanged>()
             .insert_resource(draft)
             .insert_resource(writable_access())
             .insert_resource(storage.clone())
@@ -709,6 +714,14 @@ mod tests {
             app.world().resource::<SettingsDraft>().dirty_domains(),
             vec![SettingsDomain::Config]
         );
+        let entry = &app.world().resource::<SettingsDraft>().config.entry;
+        let previews = app
+            .world()
+            .resource::<Messages<crate::rows::PreviewChanged>>();
+        assert_eq!(previews.iter_current_update_messages().count(), 5);
+        assert!(previews
+            .iter_current_update_messages()
+            .all(|preview| &preview.config == entry));
     }
 
     #[test]

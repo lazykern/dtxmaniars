@@ -4,10 +4,12 @@ use bevy::prelude::*;
 use game_shell::{despawn_stage, AppState};
 
 pub mod draft;
+pub mod exit;
 pub mod model;
 pub mod navigation;
 pub mod pages;
 pub mod persistence;
+pub mod rows;
 pub mod session;
 pub mod state;
 pub mod ui;
@@ -24,12 +26,21 @@ impl Plugin for GameSettingsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<state::SettingsState>()
             .init_resource::<model::SettingsDeepLink>()
+            .init_resource::<rows::SettingsEditSnapshot>()
             .init_resource::<session::SettingsStorage>()
             .init_resource::<persistence::SettingsSaveStatus>()
             .add_message::<persistence::ApplySettings>()
+            .add_message::<rows::PreviewChanged>()
             .add_plugins(navigation::plugin)
+            .add_plugins(exit::plugin)
             .add_plugins(ui::plugin)
-            .add_systems(Update, persistence::apply_settings_messages)
+            .add_systems(
+                Update,
+                (
+                    persistence::apply_settings_messages.after(exit::handle_exit_choices),
+                    rows::apply_preview_messages.after(persistence::apply_settings_messages),
+                ),
+            )
             .add_systems(
                 OnEnter(AppState::Settings),
                 (state::enter_settings, ui::spawn_settings_shell).chain(),
@@ -37,6 +48,7 @@ impl Plugin for GameSettingsPlugin {
             .add_systems(
                 OnExit(AppState::Settings),
                 (
+                    exit::cleanup_exit,
                     navigation::clear_settings_contexts,
                     despawn_stage::<SettingsEntity>,
                 ),

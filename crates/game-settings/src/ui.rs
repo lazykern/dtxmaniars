@@ -57,6 +57,9 @@ pub fn reveal_offset(
 struct SettingsCategoryViewport;
 
 #[derive(Component)]
+struct SettingsRoot;
+
+#[derive(Component)]
 struct SettingsCategoryStrip;
 
 #[derive(Component)]
@@ -94,6 +97,41 @@ struct SettingsRowLabel {
 
 #[derive(Component)]
 struct SettingsPromptBar;
+
+#[derive(Component)]
+struct DirtyExitOverlay;
+
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+struct DirtyExitButton(crate::exit::DirtyExitChoice);
+
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+struct DirtyExitButtonLabel(crate::exit::DirtyExitChoice);
+
+fn dirty_exit_choice_index(choice: crate::exit::DirtyExitChoice) -> usize {
+    match choice {
+        crate::exit::DirtyExitChoice::KeepEditing => 0,
+        crate::exit::DirtyExitChoice::DiscardChanges => 1,
+        crate::exit::DirtyExitChoice::ApplyChanges => 2,
+    }
+}
+
+fn dirty_exit_choice_text(
+    choice: crate::exit::DirtyExitChoice,
+    selected: usize,
+    apply_waiting: bool,
+) -> String {
+    let label = match choice {
+        crate::exit::DirtyExitChoice::KeepEditing => "Keep Editing",
+        crate::exit::DirtyExitChoice::DiscardChanges => "Discard Changes",
+        crate::exit::DirtyExitChoice::ApplyChanges if apply_waiting => "Applying…",
+        crate::exit::DirtyExitChoice::ApplyChanges => "Apply Changes",
+    };
+    if dirty_exit_choice_index(choice) == selected {
+        format!("{} {label}", StateMarker::Focus.label())
+    } else {
+        label.into()
+    }
+}
 
 /// Binding-aware prompts for the active semantic focus level.
 pub fn prompt_spec(focus: SettingsFocus) -> PromptSpec {
@@ -195,6 +233,7 @@ pub(super) fn spawn_settings_shell(
     commands
         .spawn((
             SettingsEntity,
+            SettingsRoot,
             Node {
                 width: Val::Percent(100.0),
                 height: Val::Percent(100.0),
@@ -410,6 +449,14 @@ fn spawn_page_rows(
                         theme.text_primary
                     }),
                 ));
+                if !row.value.is_empty() {
+                    row_entity.spawn((
+                        Text::new(row.value.clone()),
+                        Theme::font(14.0),
+                        SemanticText(TypographyRole::Body),
+                        TextColor(theme.text_secondary),
+                    ));
+                }
                 if !row.description.is_empty() {
                     row_entity.spawn((
                         Text::new(row.description.clone()),
@@ -444,11 +491,24 @@ fn description_text(state: &SettingsState, readiness: &dtx_input::InputReadiness
 
 fn pointer_input(
     mut state: ResMut<SettingsState>,
+    stack: Option<Res<game_shell::NavContextStack>>,
     readiness: Option<Res<dtx_input::InputReadiness>>,
     tabs: Query<(&Interaction, &SettingsTabButton), Changed<Interaction>>,
     rows: Query<(&Interaction, &SettingsRowButton), Changed<Interaction>>,
     mut mouse_intents: MessageWriter<MouseIntent>,
 ) {
+    if let Some(stack) = stack {
+        if !matches!(
+            stack.top(),
+            Some(
+                game_shell::NavContext::SettingsTabs
+                    | game_shell::NavContext::SettingsRows
+                    | game_shell::NavContext::SettingsEdit
+            )
+        ) {
+            return;
+        }
+    }
     let fallback = dtx_input::InputReadiness::default();
     let readiness = readiness.as_deref().unwrap_or(&fallback);
     let mut pressed = false;
@@ -478,6 +538,138 @@ fn pointer_input(
         apply_row_click(&mut state, &current_rows, row.0);
     }
 
+    if pressed {
+        mouse_intents.write(MouseIntent);
+    }
+}
+
+fn sync_dirty_exit_overlay(
+    mut commands: Commands,
+    modal: Res<crate::exit::DirtyExitModal>,
+    roots: Query<Entity, With<SettingsRoot>>,
+    overlays: Query<Entity, With<DirtyExitOverlay>>,
+    theme: Option<Res<ThemeResource>>,
+) {
+    if !modal.is_changed() {
+        return;
+    }
+    if !modal.open {
+        for entity in &overlays {
+            commands.entity(entity).despawn();
+        }
+        return;
+    }
+    if !overlays.is_empty() {
+        return;
+    }
+    let Ok(root) = roots.single() else {
+        return;
+    };
+    let theme = theme.as_deref().copied().unwrap_or_default().0;
+    commands.entity(root).with_children(|parent| {
+        parent
+            .spawn((
+                DirtyExitOverlay,
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(0.0),
+                    right: Val::Px(0.0),
+                    top: Val::Px(0.0),
+                    bottom: Val::Px(0.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.72)),
+            ))
+            .with_children(|overlay| {
+                overlay
+                    .spawn((
+                        Node {
+                            width: Val::Px(520.0),
+                            max_width: Val::Percent(90.0),
+                            flex_direction: FlexDirection::Column,
+                            row_gap: Val::Px(12.0),
+                            padding: UiRect::all(Val::Px(24.0)),
+                            ..default()
+                        },
+                        BackgroundColor(theme.panel_bg),
+                    ))
+                    .with_children(|dialog| {
+                        dialog.spawn((
+                            Text::new("Unsaved settings"),
+                            Theme::font(24.0),
+                            SemanticText(TypographyRole::Title),
+                            TextColor(theme.text_primary),
+                        ));
+                        dialog.spawn((
+                            Text::new("Apply changes, discard them, or keep editing."),
+                            Theme::font(16.0),
+                            SemanticText(TypographyRole::Body),
+                            TextColor(theme.text_secondary),
+                        ));
+                        for choice in [
+                            crate::exit::DirtyExitChoice::KeepEditing,
+                            crate::exit::DirtyExitChoice::DiscardChanges,
+                            crate::exit::DirtyExitChoice::ApplyChanges,
+                        ] {
+                            dialog
+                                .spawn((
+                                    Button,
+                                    DirtyExitButton(choice),
+                                    Node {
+                                        min_height: Val::Px(48.0),
+                                        padding: UiRect::all(Val::Px(12.0)),
+                                        ..default()
+                                    },
+                                    BackgroundColor(theme.stage_panel_bg),
+                                ))
+                                .with_children(|button| {
+                                    button.spawn((
+                                        DirtyExitButtonLabel(choice),
+                                        Text::new(dirty_exit_choice_text(
+                                            choice,
+                                            modal.selected,
+                                            modal.apply_waiting,
+                                        )),
+                                        Theme::font(16.0),
+                                        SemanticText(TypographyRole::Label),
+                                        TextColor(theme.text_primary),
+                                    ));
+                                });
+                        }
+                    });
+            });
+    });
+}
+
+fn sync_dirty_exit_focus(
+    modal: Res<crate::exit::DirtyExitModal>,
+    mut labels: Query<(&DirtyExitButtonLabel, &mut Text)>,
+) {
+    if !modal.is_changed() {
+        return;
+    }
+    for (label, mut text) in &mut labels {
+        let next = dirty_exit_choice_text(label.0, modal.selected, modal.apply_waiting);
+        if text.0 != next {
+            text.0 = next;
+        }
+    }
+}
+
+fn dirty_exit_pointer(
+    buttons: Query<(&Interaction, &DirtyExitButton), Changed<Interaction>>,
+    mut choices: MessageWriter<crate::exit::DirtyExitChoice>,
+    mut mouse_intents: MessageWriter<MouseIntent>,
+) {
+    let mut pressed = false;
+    for (interaction, choice) in &buttons {
+        if *interaction == Interaction::Pressed {
+            choices.write(choice.0);
+            pressed = true;
+        }
+    }
     if pressed {
         mouse_intents.write(MouseIntent);
     }
@@ -640,7 +832,7 @@ pub(super) fn plugin(app: &mut App) {
     app.add_message::<MouseIntent>()
         .add_systems(
             Update,
-            pointer_input
+            (dirty_exit_pointer, pointer_input)
                 .before(NavRouterSet)
                 .run_if(in_state(game_shell::AppState::Settings)),
         )
@@ -652,6 +844,8 @@ pub(super) fn plugin(app: &mut App) {
                 sync_prompt,
                 sync_category_layout,
                 sync_dirty_bar,
+                sync_dirty_exit_overlay,
+                sync_dirty_exit_focus,
             )
                 .chain()
                 .after(crate::navigation::consume_settings_navigation)
