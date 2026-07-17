@@ -14,7 +14,7 @@ mod transition;
 pub use navigation::{
     InputSource, LastIntentionalInputSource, LiveVerb, MidiConnected, MouseIntent, NavAction,
     NavContext, NavContextStack, NavRouterSet, NavStackRefineSet, PromptSourcePreference,
-    SystemVerb,
+    PromptSourceSyncSet, SystemVerb,
 };
 pub use score_store::ScoreStoreResource;
 pub use states::{

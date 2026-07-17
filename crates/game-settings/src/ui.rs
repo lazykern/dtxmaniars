@@ -216,6 +216,47 @@ fn apply_row_click(
     reduce_navigation(state, rows, mouse_action(SystemVerb::Confirm))
 }
 
+fn apply_row_click_with_draft(
+    state: &mut SettingsState,
+    rows: &[SettingsRow],
+    index: usize,
+    draft: &mut crate::draft::SettingsDraft,
+    snapshot: &mut crate::rows::SettingsEditSnapshot,
+    deep_link: &mut crate::model::SettingsDeepLink,
+) -> Option<crate::rows::PreviewChanged> {
+    if let SettingsFocus::Edit { index: editing } = state.focus {
+        if editing != index {
+            accept_pointer_edit(state, rows, draft, snapshot, deep_link);
+        }
+    }
+    let effect = apply_row_click(state, rows, index);
+    crate::navigation::dispatch_settings_effect(state, rows, effect, draft, snapshot, deep_link)
+}
+
+fn accept_pointer_edit(
+    state: &mut SettingsState,
+    rows: &[SettingsRow],
+    draft: &mut crate::draft::SettingsDraft,
+    snapshot: &mut crate::rows::SettingsEditSnapshot,
+    deep_link: &mut crate::model::SettingsDeepLink,
+) -> Option<crate::rows::PreviewChanged> {
+    let SettingsFocus::Edit { index } = state.focus else {
+        return None;
+    };
+    let Some(row) = rows.get(index) else {
+        snapshot.clear();
+        return None;
+    };
+    crate::navigation::dispatch_settings_effect(
+        state,
+        rows,
+        SettingsNavEffect::AcceptEdit(row.id),
+        draft,
+        snapshot,
+        deep_link,
+    )
+}
+
 pub(super) fn spawn_settings_shell(
     mut commands: Commands,
     state: Res<SettingsState>,
@@ -489,6 +530,7 @@ fn description_text(state: &SettingsState, readiness: &dtx_input::InputReadiness
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn pointer_input(
     mut state: ResMut<SettingsState>,
     stack: Option<Res<game_shell::NavContextStack>>,
@@ -496,6 +538,10 @@ fn pointer_input(
     tabs: Query<(&Interaction, &SettingsTabButton), Changed<Interaction>>,
     rows: Query<(&Interaction, &SettingsRowButton), Changed<Interaction>>,
     mut mouse_intents: MessageWriter<MouseIntent>,
+    mut draft: Option<ResMut<crate::draft::SettingsDraft>>,
+    mut snapshot: Option<ResMut<crate::rows::SettingsEditSnapshot>>,
+    mut deep_link: Option<ResMut<crate::model::SettingsDeepLink>>,
+    mut previews: Option<MessageWriter<crate::rows::PreviewChanged>>,
 ) {
     if let Some(stack) = stack {
         if !matches!(
@@ -518,6 +564,22 @@ fn pointer_input(
             continue;
         }
         pressed = true;
+        let current_rows = crate::pages::rows(state.page, readiness);
+        if matches!(state.focus, SettingsFocus::Edit { .. }) {
+            if let (Some(draft), Some(snapshot), Some(deep_link)) = (
+                draft.as_deref_mut(),
+                snapshot.as_deref_mut(),
+                deep_link.as_deref_mut(),
+            ) {
+                if let Some(preview) =
+                    accept_pointer_edit(&mut state, &current_rows, draft, snapshot, deep_link)
+                {
+                    if let Some(previews) = previews.as_mut() {
+                        previews.write(preview);
+                    }
+                }
+            }
+        }
         state.focus = SettingsFocus::Tabs;
         while state.page != tab.0 {
             let current_rows = crate::pages::rows(state.page, readiness);
@@ -535,7 +597,26 @@ fn pointer_input(
         }
         pressed = true;
         let current_rows = crate::pages::rows(state.page, readiness);
-        apply_row_click(&mut state, &current_rows, row.0);
+        if let (Some(draft), Some(snapshot), Some(deep_link)) = (
+            draft.as_deref_mut(),
+            snapshot.as_deref_mut(),
+            deep_link.as_deref_mut(),
+        ) {
+            if let Some(preview) = apply_row_click_with_draft(
+                &mut state,
+                &current_rows,
+                row.0,
+                draft,
+                snapshot,
+                deep_link,
+            ) {
+                if let Some(previews) = previews.as_mut() {
+                    previews.write(preview);
+                }
+            }
+        } else {
+            apply_row_click(&mut state, &current_rows, row.0);
+        }
     }
 
     if pressed {
@@ -660,17 +741,23 @@ fn sync_dirty_exit_focus(
 
 fn dirty_exit_pointer(
     buttons: Query<(&Interaction, &DirtyExitButton), Changed<Interaction>>,
+    stack: Res<game_shell::NavContextStack>,
+    mut modal: ResMut<crate::exit::DirtyExitModal>,
     mut choices: MessageWriter<crate::exit::DirtyExitChoice>,
     mut mouse_intents: MessageWriter<MouseIntent>,
 ) {
-    let mut pressed = false;
+    let handles_pointer = stack.top() == Some(game_shell::NavContext::ModalDialog)
+        && modal.open
+        && !modal.apply_waiting;
+    let mut pressed = None;
     for (interaction, choice) in &buttons {
-        if *interaction == Interaction::Pressed {
-            choices.write(choice.0);
-            pressed = true;
+        if handles_pointer && pressed.is_none() && *interaction == Interaction::Pressed {
+            pressed = Some(choice.0);
         }
     }
-    if pressed {
+    if let Some(choice) = pressed {
+        modal.selected = dirty_exit_choice_index(choice);
+        choices.write(choice);
         mouse_intents.write(MouseIntent);
     }
 }
@@ -967,7 +1054,7 @@ mod tests {
     fn clicking_the_current_edit_row_accepts_instead_of_reopening() {
         let mut row = SettingsRow::action(RowId("toggle"), "toggle");
         row.kind = SettingsRowKind::Toggle;
-        let rows = [row];
+        let rows = [row, SettingsRow::action(RowId("audio.other"), "Other row")];
         let mut state = SettingsState {
             page: SettingsPage::Controls,
             focus: SettingsFocus::Edit { index: 0 },
@@ -978,6 +1065,200 @@ mod tests {
             SettingsNavEffect::AcceptEdit(RowId("toggle"))
         );
         assert_eq!(state.focus, SettingsFocus::Rows { index: 0 });
+    }
+
+    #[test]
+    fn pointer_accept_clears_snapshot_and_later_cancel_restores_the_accepted_value() {
+        let descriptor =
+            dtx_config::settings::descriptor(dtx_config::settings::SettingId::MasterVolume);
+        let row = SettingsRow {
+            id: RowId(descriptor.id.key()),
+            label: descriptor.label.into(),
+            value: String::new(),
+            description: String::new(),
+            keywords: Vec::new(),
+            kind: SettingsRowKind::Slider,
+            availability: RowAvailability::Enabled,
+            source: crate::model::SettingsRowSource::Config(descriptor.id),
+            preview_effect: crate::model::PreviewEffect::Volume,
+        };
+        let rows = [row];
+        let mut draft = crate::draft::SettingsDraft::from_entries(
+            dtx_config::Config::default(),
+            dtx_input::profiles::keyboard_registry(),
+            dtx_input::profiles::midi_registry(),
+        );
+        let mut snapshot = crate::rows::SettingsEditSnapshot::default();
+        let mut deep_link = crate::model::SettingsDeepLink::default();
+        let mut state = SettingsState {
+            page: SettingsPage::Audio,
+            focus: SettingsFocus::Edit { index: 0 },
+        };
+        snapshot.begin(rows[0].id, &draft);
+        crate::rows::dispatch_row_command_with_snapshot(
+            &rows[0],
+            crate::rows::RowCommand::Adjust {
+                delta: -1,
+                coarse: false,
+            },
+            &mut draft,
+            &mut snapshot,
+        )
+        .expect("keyboard adjust succeeds");
+        let accepted = draft.config.draft.audio.master_volume;
+
+        apply_row_click_with_draft(
+            &mut state,
+            &rows,
+            0,
+            &mut draft,
+            &mut snapshot,
+            &mut deep_link,
+        );
+        assert!(snapshot.is_empty());
+
+        snapshot.begin(rows[0].id, &draft);
+        crate::rows::dispatch_row_command_with_snapshot(
+            &rows[0],
+            crate::rows::RowCommand::Adjust {
+                delta: -1,
+                coarse: false,
+            },
+            &mut draft,
+            &mut snapshot,
+        )
+        .expect("second adjust succeeds");
+        crate::rows::dispatch_row_command_with_snapshot(
+            &rows[0],
+            crate::rows::RowCommand::CancelEdit,
+            &mut draft,
+            &mut snapshot,
+        )
+        .expect("cancel succeeds");
+        assert_eq!(draft.config.draft.audio.master_volume, accepted);
+
+        state.focus = SettingsFocus::Edit { index: 0 };
+        snapshot.begin(rows[0].id, &draft);
+        crate::rows::dispatch_row_command_with_snapshot(
+            &rows[0],
+            crate::rows::RowCommand::Adjust {
+                delta: -1,
+                coarse: false,
+            },
+            &mut draft,
+            &mut snapshot,
+        )
+        .expect("other-row adjustment succeeds");
+        let accepted_by_other_row = draft.config.draft.audio.master_volume;
+        apply_row_click_with_draft(
+            &mut state,
+            &rows,
+            1,
+            &mut draft,
+            &mut snapshot,
+            &mut deep_link,
+        );
+        assert!(snapshot.is_empty());
+        assert_eq!(
+            draft.config.draft.audio.master_volume,
+            accepted_by_other_row
+        );
+
+        state.focus = SettingsFocus::Edit { index: 0 };
+        snapshot.begin(rows[0].id, &draft);
+        crate::rows::dispatch_row_command_with_snapshot(
+            &rows[0],
+            crate::rows::RowCommand::Adjust {
+                delta: -1,
+                coarse: false,
+            },
+            &mut draft,
+            &mut snapshot,
+        )
+        .expect("tab adjustment succeeds");
+        let accepted_by_tab = draft.config.draft.audio.master_volume;
+        accept_pointer_edit(&mut state, &rows, &mut draft, &mut snapshot, &mut deep_link);
+        assert!(snapshot.is_empty());
+        assert_eq!(draft.config.draft.audio.master_volume, accepted_by_tab);
+    }
+
+    #[test]
+    fn modal_pointer_selects_pressed_choice_and_waiting_or_hover_is_inert() {
+        let mut app = App::new();
+        let mut stack = game_shell::NavContextStack::default();
+        stack.push(game_shell::NavContext::ModalDialog);
+        app.insert_resource(stack)
+            .insert_resource(crate::exit::DirtyExitModal {
+                open: true,
+                apply_waiting: false,
+                selected: 0,
+            })
+            .add_message::<crate::exit::DirtyExitChoice>()
+            .add_message::<MouseIntent>()
+            .add_systems(Update, dirty_exit_pointer);
+        let button = app
+            .world_mut()
+            .spawn((
+                DirtyExitButton(crate::exit::DirtyExitChoice::ApplyChanges),
+                Interaction::Hovered,
+            ))
+            .id();
+        app.update();
+        assert_eq!(
+            app.world()
+                .resource::<crate::exit::DirtyExitModal>()
+                .selected,
+            0
+        );
+        assert_eq!(
+            app.world_mut()
+                .resource_mut::<Messages<MouseIntent>>()
+                .drain()
+                .count(),
+            0
+        );
+
+        app.world_mut()
+            .entity_mut(button)
+            .insert(Interaction::Pressed);
+        app.update();
+        assert_eq!(
+            app.world()
+                .resource::<crate::exit::DirtyExitModal>()
+                .selected,
+            2
+        );
+        assert_eq!(
+            app.world_mut()
+                .resource_mut::<Messages<MouseIntent>>()
+                .drain()
+                .count(),
+            1
+        );
+        assert_eq!(
+            app.world_mut()
+                .resource_mut::<Messages<crate::exit::DirtyExitChoice>>()
+                .drain()
+                .collect::<Vec<_>>(),
+            vec![crate::exit::DirtyExitChoice::ApplyChanges]
+        );
+
+        app.world_mut()
+            .resource_mut::<crate::exit::DirtyExitModal>()
+            .apply_waiting = true;
+        app.world_mut().entity_mut(button).insert(Interaction::None);
+        app.update();
+        app.world_mut()
+            .entity_mut(button)
+            .insert(Interaction::Pressed);
+        app.update();
+        assert_eq!(
+            app.world_mut()
+                .resource_mut::<Messages<crate::exit::DirtyExitChoice>>()
+                .drain()
+                .count(),
+            0
+        );
     }
 
     #[test]

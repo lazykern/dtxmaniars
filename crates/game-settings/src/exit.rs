@@ -79,7 +79,7 @@ pub fn choose_exit(
     modal: &mut DirtyExitModal,
     stack: &mut NavContextStack,
 ) -> ExitChoiceOutcome {
-    if !modal.open || pending.0.is_none() {
+    if !modal.open || modal.apply_waiting || pending.0.is_none() {
         return ExitChoiceOutcome::None;
     }
     match choice {
@@ -208,10 +208,12 @@ fn consume_dirty_modal_navigation(
     mut modal: ResMut<DirtyExitModal>,
     mut choices: MessageWriter<DirtyExitChoice>,
 ) {
-    if stack.top() != Some(NavContext::ModalDialog) || !modal.open || modal.apply_waiting {
-        return;
-    }
+    let handles_actions =
+        stack.top() == Some(NavContext::ModalDialog) && modal.open && !modal.apply_waiting;
     for action in actions.read() {
+        if !handles_actions {
+            continue;
+        }
         if let Some(choice) = reduce_dirty_exit_navigation(&mut modal, action.verb) {
             choices.write(choice);
         }
@@ -252,12 +254,17 @@ pub(super) fn cleanup_exit(
     mut stack: ResMut<NavContextStack>,
     draft: Option<Res<SettingsDraft>>,
     mut previews: MessageWriter<PreviewChanged>,
+    mut raw_input_owned: Option<ResMut<dtx_input::RawInputOwned>>,
 ) {
     if let Some(draft) = draft {
         previews.write_batch(restore_entry_previews(&draft));
     }
     pending.0 = None;
     snapshot.clear();
+    if let Some(raw_input_owned) = raw_input_owned.as_deref_mut() {
+        raw_input_owned.0 = false;
+    }
+    stack.pop(NavContext::BindingCapture);
     close_modal(&mut modal, &mut stack);
 }
 
@@ -431,6 +438,34 @@ mod tests {
     }
 
     #[test]
+    fn choices_injected_while_apply_is_waiting_are_ignored() {
+        let mut draft = clean_draft();
+        draft.config.draft.audio.master_volume = 0.25;
+        let mut pending = PendingSettingsExit(Some(SettingsExitTarget::Home));
+        let mut modal = DirtyExitModal {
+            open: true,
+            apply_waiting: true,
+            selected: 2,
+        };
+        let mut stack = NavContextStack::default();
+        stack.push(NavContext::ModalDialog);
+
+        assert_eq!(
+            choose_exit(
+                DirtyExitChoice::DiscardChanges,
+                &mut draft,
+                &mut pending,
+                &mut modal,
+                &mut stack,
+            ),
+            ExitChoiceOutcome::None
+        );
+        assert_eq!(draft.dirty_count(), 1);
+        assert_eq!(pending.0, Some(SettingsExitTarget::Home));
+        assert!(modal.open && modal.apply_waiting);
+    }
+
+    #[test]
     fn complete_apply_approves_preserved_full_editor_target() {
         let mut pending = PendingSettingsExit(Some(SettingsExitTarget::FullLayoutEditor));
         let mut modal = DirtyExitModal {
@@ -505,6 +540,13 @@ mod tests {
             Some(NavContext::ModalDialog)
         );
 
+        app.update();
+        assert_eq!(
+            app.world().resource::<PendingSettingsExit>().0,
+            Some(SettingsExitTarget::Home)
+        );
+        assert!(app.world().resource::<DirtyExitModal>().open);
+
         app.world_mut().write_message(back);
         app.update();
 
@@ -517,5 +559,83 @@ mod tests {
             .iter_current_update_messages()
             .next()
             .is_none());
+    }
+
+    #[test]
+    fn action_arriving_while_apply_waits_is_drained_and_does_not_replay_after_failure() {
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .insert_state(game_shell::AppState::Settings)
+            .init_resource::<NavContextStack>()
+            .add_message::<game_shell::NavAction>()
+            .add_message::<game_shell::TransitionRequest>()
+            .add_plugins(crate::GameSettingsPlugin);
+        app.update();
+        app.world_mut()
+            .resource_mut::<SettingsDraft>()
+            .config
+            .draft
+            .audio
+            .master_volume = 0.25;
+        {
+            let mut stack = app.world_mut().resource_mut::<NavContextStack>();
+            stack.push(NavContext::ModalDialog);
+        }
+        *app.world_mut().resource_mut::<PendingSettingsExit>() =
+            PendingSettingsExit(Some(SettingsExitTarget::Home));
+        *app.world_mut().resource_mut::<DirtyExitModal>() = DirtyExitModal {
+            open: true,
+            apply_waiting: true,
+            selected: 2,
+        };
+        app.world_mut().write_message(game_shell::NavAction {
+            verb: dtx_input::SystemVerb::Back,
+            source: game_shell::InputSource::Keyboard,
+            coarse: false,
+            repeated: false,
+        });
+
+        app.update();
+        app.world_mut()
+            .resource_mut::<SettingsSaveStatus>()
+            .last_apply_complete = false;
+        app.update();
+
+        assert_eq!(
+            app.world().resource::<PendingSettingsExit>().0,
+            Some(SettingsExitTarget::Home)
+        );
+        assert!(app.world().resource::<DirtyExitModal>().open);
+        assert!(!app.world().resource::<DirtyExitModal>().apply_waiting);
+        assert_eq!(app.world().resource::<SettingsDraft>().dirty_count(), 1);
+    }
+
+    #[test]
+    fn exiting_clears_raw_and_every_settings_overlay_context() {
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .insert_state(game_shell::AppState::Settings)
+            .init_resource::<NavContextStack>()
+            .add_message::<game_shell::NavAction>()
+            .add_message::<game_shell::TransitionRequest>()
+            .insert_resource(dtx_input::RawInputOwned(true))
+            .add_plugins(crate::GameSettingsPlugin);
+        app.update();
+        {
+            let mut stack = app.world_mut().resource_mut::<NavContextStack>();
+            stack.push(NavContext::BindingCapture);
+            stack.push(NavContext::ModalDialog);
+        }
+        app.world_mut().resource_mut::<dtx_input::RawInputOwned>().0 = true;
+
+        app.world_mut()
+            .resource_mut::<NextState<game_shell::AppState>>()
+            .set(game_shell::AppState::Title);
+        app.update();
+
+        assert!(!app.world().resource::<dtx_input::RawInputOwned>().0);
+        let stack = app.world().resource::<NavContextStack>();
+        assert_ne!(stack.top(), Some(NavContext::ModalDialog));
+        assert_ne!(stack.top(), Some(NavContext::BindingCapture));
     }
 }

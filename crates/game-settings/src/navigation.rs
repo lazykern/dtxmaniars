@@ -261,34 +261,50 @@ pub fn consume_settings_navigation(
         let Some(draft) = draft.as_deref_mut() else {
             continue;
         };
-        let (row_id, command) = match effect {
-            SettingsNavEffect::Invoke(row) => (row, RowCommand::Activate),
-            SettingsNavEffect::Adjust { row, delta, coarse } => {
-                snapshot.begin(row, draft);
-                (row, RowCommand::Adjust { delta, coarse })
-            }
-            SettingsNavEffect::AcceptEdit(row) => (row, RowCommand::AcceptEdit),
-            SettingsNavEffect::CancelEdit(row) => (row, RowCommand::CancelEdit),
-            SettingsNavEffect::None | SettingsNavEffect::ExitHome => continue,
-        };
-        let Some(row) = rows.iter().find(|row| row.id == row_id) else {
-            continue;
-        };
-        let Ok(outcome) = dispatch_row_command_with_snapshot(row, command, draft, &mut snapshot)
-        else {
-            continue;
-        };
-        match outcome {
-            RowOutcome::Preview(effect) => {
-                previews.write(preview_for_draft(effect, draft));
-            }
-            RowOutcome::Navigate(target) => {
-                deep_link.0 = Some(target);
-                state.page = target.page;
-                state.focus = SettingsFocus::Tabs;
-            }
-            RowOutcome::None | RowOutcome::Invoke(_) | RowOutcome::BeginCapture(_) => {}
+        if let Some(preview) = dispatch_settings_effect(
+            &mut state,
+            &rows,
+            effect,
+            draft,
+            &mut snapshot,
+            &mut deep_link,
+        ) {
+            previews.write(preview);
         }
+    }
+}
+
+/// Apply one reducer effect through the shared row dispatcher. Keyboard/MIDI
+/// and pointer paths use this boundary so edit snapshots cannot diverge.
+pub fn dispatch_settings_effect(
+    state: &mut SettingsState,
+    rows: &[SettingsRow],
+    effect: SettingsNavEffect,
+    draft: &mut crate::draft::SettingsDraft,
+    snapshot: &mut SettingsEditSnapshot,
+    deep_link: &mut crate::model::SettingsDeepLink,
+) -> Option<PreviewChanged> {
+    let (row_id, command) = match effect {
+        SettingsNavEffect::Invoke(row) => (row, RowCommand::Activate),
+        SettingsNavEffect::Adjust { row, delta, coarse } => {
+            snapshot.begin(row, draft);
+            (row, RowCommand::Adjust { delta, coarse })
+        }
+        SettingsNavEffect::AcceptEdit(row) => (row, RowCommand::AcceptEdit),
+        SettingsNavEffect::CancelEdit(row) => (row, RowCommand::CancelEdit),
+        SettingsNavEffect::None | SettingsNavEffect::ExitHome => return None,
+    };
+    let row = rows.iter().find(|row| row.id == row_id)?;
+    let outcome = dispatch_row_command_with_snapshot(row, command, draft, snapshot).ok()?;
+    match outcome {
+        RowOutcome::Preview(effect) => Some(preview_for_draft(effect, draft)),
+        RowOutcome::Navigate(target) => {
+            deep_link.0 = Some(target);
+            state.page = target.page;
+            state.focus = SettingsFocus::Tabs;
+            None
+        }
+        RowOutcome::None | RowOutcome::Invoke(_) | RowOutcome::BeginCapture(_) => None,
     }
 }
 

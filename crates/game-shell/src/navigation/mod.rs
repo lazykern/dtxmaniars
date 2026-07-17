@@ -115,6 +115,11 @@ pub struct NavStackWriteSet;
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NavStackRefineSet;
 
+/// Update-schedule set that applies prompt-source preference to prompt bars.
+/// Preview producers order before this set for same-frame device changes.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PromptSourceSyncSet;
+
 /// Registers the NavAction message, nav resources, and the router.
 pub fn plugin(app: &mut App) {
     app.add_message::<NavAction>()
@@ -135,6 +140,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             source::sync_prompt_sources
+                .in_set(PromptSourceSyncSet)
                 .after(NavRouterSet)
                 .before(PromptBarUpdateSet),
         );
