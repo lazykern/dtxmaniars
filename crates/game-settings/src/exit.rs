@@ -600,6 +600,7 @@ mod tests {
             .resource_mut::<SettingsSaveStatus>()
             .last_apply_complete = false;
         app.update();
+        app.update();
 
         assert_eq!(
             app.world().resource::<PendingSettingsExit>().0,
