@@ -10,6 +10,7 @@ pub mod navigation;
 pub mod pages;
 pub mod persistence;
 pub mod rows;
+pub mod search;
 pub mod session;
 pub mod state;
 pub mod ui;
@@ -32,6 +33,7 @@ impl Plugin for GameSettingsPlugin {
             .add_message::<persistence::ApplySettings>()
             .add_message::<rows::PreviewChanged>()
             .add_plugins(navigation::plugin)
+            .add_plugins(search::plugin)
             .add_plugins(exit::plugin)
             .add_plugins(ui::plugin)
             .add_systems(
@@ -54,6 +56,7 @@ impl Plugin for GameSettingsPlugin {
             .add_systems(
                 OnExit(AppState::Settings),
                 (
+                    search::cleanup_search,
                     exit::cleanup_exit,
                     navigation::clear_settings_contexts,
                     despawn_stage::<SettingsEntity>,
