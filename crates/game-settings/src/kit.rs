@@ -22,6 +22,9 @@ use crate::{
     pages::kit::{apply_midi_profile_action, port_choices, MidiProfileAction},
 };
 
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct KitWorkflowSet;
+
 #[derive(Resource, Debug, Default, Clone, PartialEq, Eq)]
 pub struct GuidedThroneState {
     pub expected: Option<SystemVerb>,
@@ -73,7 +76,7 @@ pub fn advance_guided_throne(
         return false;
     }
     state.last_seen_at = Some(at);
-    if hit.below_threshold {
+    if hit_is_below_threshold(profile, hit) {
         return false;
     }
     let outcome = test_throne_note(profile, expected, hit.note);
@@ -86,6 +89,10 @@ pub fn advance_guided_throne(
     }
     state.last_outcome = Some(outcome);
     true
+}
+
+pub const fn hit_is_below_threshold(profile: &MidiProfile, hit: &LastMidiHit) -> bool {
+    hit.velocity == 0 || hit.velocity <= profile.velocity_threshold
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,6 +218,7 @@ fn active_user_midi_mut(draft: &mut SettingsDraft) -> Result<&mut MidiProfile, S
         .ok_or_else(|| "Duplicate this built-in profile before editing MIDI settings".into())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn activate_rows(
     mut actions: MessageReader<ActivateKitRow>,
     mut state: ResMut<KitWorkflowState>,
@@ -219,6 +227,7 @@ fn activate_rows(
     mut guided: ResMut<GuidedThroneState>,
     mut stack: ResMut<NavContextStack>,
     mut raw: ResMut<RawInputOwned>,
+    last: Option<Res<LastMidiHit>>,
 ) {
     for action in actions.read() {
         let Some(draft) = draft.as_deref_mut() else {
@@ -287,7 +296,7 @@ fn activate_rows(
                 state.mode = Some(KitWorkflowMode::Guided);
                 guided.expected = Some(verb);
                 guided.last_outcome = None;
-                guided.last_seen_at = None;
+                guided.last_seen_at = last.as_deref().and_then(|hit| hit.at);
             }
             _ => continue,
         }
@@ -336,6 +345,9 @@ fn apply_workflow(state: &KitWorkflowState, draft: &mut SettingsDraft) -> Result
                 .input
                 .parse::<u8>()
                 .map_err(|_| "Velocity threshold must be between 0 and 127".to_owned())?;
+            if value > 127 {
+                return Err("Velocity threshold must be between 0 and 127".to_owned());
+            }
             active_user_midi_mut(draft)?.velocity_threshold = value;
             Ok(())
         }
@@ -473,6 +485,7 @@ fn midi_navigation(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn modal_actions(
     mut actions: MessageReader<KitModalAction>,
     mut state: ResMut<KitWorkflowState>,
@@ -481,6 +494,7 @@ fn modal_actions(
     mut raw: ResMut<RawInputOwned>,
     mut guided: ResMut<GuidedThroneState>,
     mut captures: MessageWriter<crate::capture::BeginBindingCapture>,
+    mut capture_actions: MessageWriter<crate::capture::CaptureModalAction>,
 ) {
     for action in actions.read() {
         if !state.is_open() {
@@ -513,14 +527,14 @@ fn modal_actions(
                 }
             }
             KitModalAction::Clear => {
-                if let (Some(verb), Some(draft)) = (guided.expected, draft.as_deref_mut()) {
-                    match active_user_midi_mut(draft) {
-                        Ok(profile) => {
-                            dtx_input::readiness::clear_throne_binding(profile, verb);
-                            close_modal_and_disarm(&mut state, &mut guided, &mut stack, &mut raw);
-                        }
-                        Err(error) => state.error = Some(error),
-                    }
+                if let Some(verb) = guided.expected {
+                    let row = RowId(guided_row_id(verb));
+                    close_modal_and_disarm(&mut state, &mut guided, &mut stack, &mut raw);
+                    captures.write(crate::capture::BeginBindingCapture {
+                        target: crate::rows::BindingTarget::MidiSystem(verb),
+                        row,
+                    });
+                    capture_actions.write(crate::capture::CaptureModalAction::Clear);
                 }
             }
         }
@@ -530,8 +544,15 @@ fn modal_actions(
 fn observe_hits(
     last: Option<Res<LastMidiHit>>,
     draft: Option<Res<SettingsDraft>>,
+    workflow: Res<KitWorkflowState>,
+    stack: Res<NavContextStack>,
     mut state: ResMut<GuidedThroneState>,
 ) {
+    if workflow.mode != Some(KitWorkflowMode::Guided)
+        || stack.top() != Some(NavContext::ModalDialog)
+    {
+        return;
+    }
     let (Some(last), Some(draft)) = (last, draft) else {
         return;
     };
@@ -568,6 +589,7 @@ pub(crate) fn plugin(app: &mut App) {
         .add_message::<KitModalAction>()
         .add_message::<KeyboardInput>()
         .add_message::<crate::capture::BeginBindingCapture>()
+        .add_message::<crate::capture::CaptureModalAction>()
         .add_systems(OnEnter(game_shell::AppState::Settings), enumerate_ports)
         .add_systems(
             Update,
@@ -581,6 +603,7 @@ pub(crate) fn plugin(app: &mut App) {
                 finish_open_frame,
             )
                 .chain()
+                .in_set(KitWorkflowSet)
                 .after(crate::navigation::consume_settings_navigation)
                 .run_if(in_state(game_shell::AppState::Settings)),
         );
@@ -609,6 +632,7 @@ const fn guided_row_id(verb: SystemVerb) -> &'static str {
 mod tests {
     use std::time::{Duration, Instant};
 
+    use bevy::prelude::Messages;
     use dtx_input::{
         profiles::MidiProfile, readiness::GuidedHitOutcome, LastMidiHit, SystemVerb, THRONE_VERBS,
     };
@@ -942,7 +966,10 @@ mod tests {
             last_outcome: None,
             last_seen_at: Some(at),
         };
-        let profile = MidiProfile::default();
+        let profile = MidiProfile {
+            velocity_threshold: 100,
+            ..Default::default()
+        };
         let old = LastMidiHit {
             note: 60,
             velocity: 100,
@@ -958,6 +985,103 @@ mod tests {
         assert!(!advance_guided_throne(&mut state, &profile, &quiet));
         assert_eq!(state.expected, Some(SystemVerb::NavigateUp));
         assert_eq!(state.last_seen_at, quiet.at);
+    }
+
+    #[test]
+    fn guided_threshold_uses_the_draft_profile_not_the_committed_hit_flag() {
+        let at = Instant::now();
+        let mut profile = MidiProfile {
+            velocity_threshold: 100,
+            ..Default::default()
+        };
+        profile.bind_system_note(SystemVerb::NavigateUp, 60);
+        let mut state = GuidedThroneState {
+            expected: Some(SystemVerb::NavigateUp),
+            ..Default::default()
+        };
+        let hit = LastMidiHit {
+            note: 60,
+            velocity: 80,
+            below_threshold: false,
+            at: Some(at),
+        };
+
+        assert!(!advance_guided_throne(&mut state, &profile, &hit));
+        assert_eq!(state.expected, Some(SystemVerb::NavigateUp));
+        assert_eq!(state.last_outcome, None);
+        assert_eq!(state.last_seen_at, Some(at));
+    }
+
+    #[test]
+    fn guided_clear_is_routed_through_capture_messages() {
+        let mut app = workflow_app(editable_draft());
+        app.add_message::<crate::capture::CaptureModalAction>();
+        open_workflow(&mut app, "kit.throne.navigate-up");
+        app.world_mut().write_message(super::KitModalAction::Clear);
+        app.update();
+
+        assert_eq!(
+            app.world_mut()
+                .resource_mut::<Messages<crate::capture::BeginBindingCapture>>()
+                .drain()
+                .collect::<Vec<_>>(),
+            vec![crate::capture::BeginBindingCapture {
+                target: crate::rows::BindingTarget::MidiSystem(SystemVerb::NavigateUp),
+                row: crate::model::RowId("kit.throne.navigate-up"),
+            }]
+        );
+        assert_eq!(
+            app.world_mut()
+                .resource_mut::<Messages<crate::capture::CaptureModalAction>>()
+                .drain()
+                .collect::<Vec<_>>(),
+            vec![crate::capture::CaptureModalAction::Clear]
+        );
+    }
+
+    #[test]
+    fn guided_clear_is_performed_by_capture_and_changes_only_the_selected_draft_verb() {
+        let mut draft = editable_draft();
+        let active = draft.midi_registry.draft.active.clone();
+        let profile = draft
+            .midi_registry
+            .draft
+            .profiles
+            .get_mut(&active)
+            .expect("profile");
+        profile.bind_system_note(SystemVerb::NavigateUp, 60);
+        profile.bind_system_note(SystemVerb::NavigateDown, 61);
+        let expected_down = profile.system.get(&SystemVerb::NavigateDown).cloned();
+        let entry = draft.midi_registry.entry.clone();
+        let mut app = workflow_app_builder(draft);
+        app.insert_resource(crate::state::SettingsState {
+            page: crate::model::SettingsPage::Kit,
+            focus: crate::state::SettingsFocus::Rows { index: 37 },
+        });
+        app.add_plugins(crate::capture::plugin);
+        app.update();
+
+        open_workflow(&mut app, "kit.throne.navigate-up");
+        app.world_mut().write_message(super::KitModalAction::Clear);
+        app.update();
+
+        let draft = app.world().resource::<crate::draft::SettingsDraft>();
+        let profile = draft.active_midi_draft().expect("active profile");
+        assert!(!profile.system.contains_key(&SystemVerb::NavigateUp));
+        assert_eq!(
+            profile.system.get(&SystemVerb::NavigateDown),
+            expected_down.as_ref()
+        );
+        assert_eq!(draft.midi_registry.entry, entry);
+        assert!(!app
+            .world()
+            .resource::<crate::capture::BindingCaptureState>()
+            .is_open());
+        assert!(!app.world().resource::<dtx_input::RawInputOwned>().0);
+        assert_ne!(
+            app.world().resource::<game_shell::NavContextStack>().top(),
+            Some(game_shell::NavContext::BindingCapture)
+        );
     }
 
     #[test]
@@ -1106,6 +1230,105 @@ mod tests {
         assert_ne!(draft.midi_registry.draft, draft.midi_registry.entry);
         assert!(!app.world().resource::<super::KitWorkflowState>().is_open());
         assert!(!app.world().resource::<dtx_input::RawInputOwned>().0);
+    }
+
+    #[test]
+    fn threshold_text_accepts_127_and_rejects_larger_u8_values_without_mutation() {
+        for invalid in ["128", "255"] {
+            let mut app = workflow_app(editable_draft());
+            let before = app
+                .world()
+                .resource::<crate::draft::SettingsDraft>()
+                .active_midi_draft()
+                .expect("active MIDI profile")
+                .velocity_threshold;
+            open_workflow(&mut app, "kit.threshold");
+            app.world_mut()
+                .resource_mut::<super::KitWorkflowState>()
+                .input = invalid.into();
+            app.world_mut()
+                .write_message(super::KitModalAction::Confirm);
+            app.update();
+
+            assert!(app.world().resource::<super::KitWorkflowState>().is_open());
+            assert!(app
+                .world()
+                .resource::<super::KitWorkflowState>()
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("0 and 127")));
+            assert_eq!(
+                app.world()
+                    .resource::<crate::draft::SettingsDraft>()
+                    .active_midi_draft()
+                    .expect("active MIDI profile")
+                    .velocity_threshold,
+                before
+            );
+        }
+
+        let mut app = workflow_app(editable_draft());
+        open_workflow(&mut app, "kit.threshold");
+        app.world_mut()
+            .resource_mut::<super::KitWorkflowState>()
+            .input = "127".into();
+        app.world_mut()
+            .write_message(super::KitModalAction::Confirm);
+        app.update();
+        assert!(!app.world().resource::<super::KitWorkflowState>().is_open());
+        assert_eq!(
+            app.world()
+                .resource::<crate::draft::SettingsDraft>()
+                .active_midi_draft()
+                .expect("active MIDI profile")
+                .velocity_threshold,
+            127
+        );
+    }
+
+    #[test]
+    fn guided_arm_snapshots_current_hit_and_requires_a_strictly_newer_hit() {
+        let mut draft = editable_draft();
+        let active = draft.midi_registry.draft.active.clone();
+        draft
+            .midi_registry
+            .draft
+            .profiles
+            .get_mut(&active)
+            .expect("profile")
+            .bind_system_note(SystemVerb::NavigateUp, 60);
+        let at = Instant::now();
+        let mut app = workflow_app_builder(draft);
+        app.init_resource::<LastMidiHit>();
+        app.update();
+        *app.world_mut().resource_mut::<LastMidiHit>() = LastMidiHit {
+            note: 60,
+            velocity: 100,
+            below_threshold: false,
+            at: Some(at),
+        };
+
+        open_workflow(&mut app, "kit.throne.navigate-up");
+        assert_eq!(
+            app.world().resource::<GuidedThroneState>().expected,
+            Some(SystemVerb::NavigateUp)
+        );
+        assert_eq!(
+            app.world().resource::<GuidedThroneState>().last_outcome,
+            None
+        );
+
+        app.update();
+        assert_eq!(
+            app.world().resource::<GuidedThroneState>().expected,
+            Some(SystemVerb::NavigateUp)
+        );
+        app.world_mut().resource_mut::<LastMidiHit>().at = Some(at + Duration::from_millis(1));
+        app.update();
+        assert_eq!(
+            app.world().resource::<GuidedThroneState>().expected,
+            Some(SystemVerb::NavigateDown)
+        );
     }
 
     #[test]
