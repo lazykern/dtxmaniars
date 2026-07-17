@@ -306,6 +306,17 @@ mod tests {
             .add_message::<game_shell::TransitionRequest>()
             .insert_resource(paths)
             .add_plugins(crate::GameSettingsPlugin);
+        *app.world_mut()
+            .resource_mut::<crate::persistence::SettingsSaveStatus>() =
+            crate::persistence::SettingsSaveStatus {
+                failures: vec![crate::persistence::DomainWriteFailure {
+                    domain: crate::draft::SettingsDomain::Config,
+                    path: PathBuf::from("stale-config.toml"),
+                    message: "stale write failure".into(),
+                }],
+                last_apply_complete: true,
+                ..Default::default()
+            };
         app.world_mut()
             .resource_mut::<NextState<game_shell::AppState>>()
             .set(game_shell::AppState::Settings);
@@ -318,6 +329,11 @@ mod tests {
             .is_some());
         assert!(app.world().get_resource::<SettingsAccess>().is_some());
         assert!(app.world().get_resource::<SettingsBanners>().is_some());
+        assert_eq!(
+            *app.world()
+                .resource::<crate::persistence::SettingsSaveStatus>(),
+            crate::persistence::SettingsSaveStatus::default()
+        );
         assert!(app.world().get_resource::<dtx_library::SongDb>().is_none());
         assert!(app
             .world()

@@ -175,9 +175,24 @@ pub fn sync_committed_runtime(
     resolver: &mut BindResolver,
     live: &mut LiveBindings,
 ) {
-    *policy = AccessibilityPolicy::from(&draft.config.entry.accessibility);
-    *prompt = PromptSourcePreference::from(draft.config.entry.accessibility.prompt_source);
+    sync_available_committed_runtime(
+        draft,
+        Some(policy),
+        Some(prompt),
+        Some(profiles),
+        Some(identity),
+        Some(resolver),
+        Some(live),
+    );
+}
 
+fn sync_committed_input(
+    draft: &SettingsDraft,
+    profiles: &mut ActiveInputProfiles,
+    identity: &mut ActiveInputIdentity,
+    resolver: &mut BindResolver,
+    live: &mut LiveBindings,
+) {
     let keyboard = active_keyboard_profile(&draft.keyboard_registry.entry);
     let midi = active_midi_profile(&draft.midi_registry.entry);
     let configured_midi_port = midi.port.clone();
@@ -196,6 +211,29 @@ pub fn sync_committed_runtime(
     };
     *resolver = BindResolver::from_profiles(&profiles.keyboard, &profiles.midi);
     live.0 = compose_bindings(&profiles.keyboard, &profiles.midi);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_available_committed_runtime(
+    draft: &SettingsDraft,
+    policy: Option<&mut AccessibilityPolicy>,
+    prompt: Option<&mut PromptSourcePreference>,
+    profiles: Option<&mut ActiveInputProfiles>,
+    identity: Option<&mut ActiveInputIdentity>,
+    resolver: Option<&mut BindResolver>,
+    live: Option<&mut LiveBindings>,
+) {
+    if let Some(policy) = policy {
+        *policy = AccessibilityPolicy::from(&draft.config.entry.accessibility);
+    }
+    if let Some(prompt) = prompt {
+        *prompt = PromptSourcePreference::from(draft.config.entry.accessibility.prompt_source);
+    }
+    if let (Some(profiles), Some(identity), Some(resolver), Some(live)) =
+        (profiles, identity, resolver, live)
+    {
+        sync_committed_input(draft, profiles, identity, resolver, live);
+    }
 }
 
 /// Requests persistence of every currently dirty Settings domain.
@@ -265,23 +303,15 @@ pub(super) fn apply_settings_messages(
         },
     };
 
-    if let (
-        Some(policy),
-        Some(prompt),
-        Some(profiles),
-        Some(identity),
-        Some(resolver),
-        Some(live),
-    ) = (
+    sync_available_committed_runtime(
+        draft,
         policy.as_deref_mut(),
         prompt.as_deref_mut(),
         profiles.as_deref_mut(),
         identity.as_deref_mut(),
         resolver.as_deref_mut(),
         live.as_deref_mut(),
-    ) {
-        sync_committed_runtime(draft, policy, prompt, profiles, identity, resolver, live);
-    }
+    );
 }
 
 #[cfg(test)]
@@ -678,6 +708,145 @@ mod tests {
         assert_eq!(
             app.world().resource::<SettingsDraft>().dirty_domains(),
             vec![SettingsDomain::Config]
+        );
+    }
+
+    #[test]
+    fn validation_failure_syncs_available_policy_without_other_runtime_resources() {
+        let mut draft = fixture_draft();
+        draft.config.entry.accessibility.text_scale = dtx_config::TextScale::XLarge;
+        draft.config.draft.audio.master_volume = f32::NAN;
+        let mut app = App::new();
+        app.add_message::<ApplySettings>()
+            .insert_resource(draft)
+            .insert_resource(writable_access())
+            .insert_resource(paths("validation-policy-only"))
+            .init_resource::<SettingsSaveStatus>()
+            .init_resource::<AccessibilityPolicy>()
+            .add_systems(Update, apply_settings_messages);
+        app.world_mut().write_message(ApplySettings);
+
+        app.update();
+
+        assert_eq!(
+            app.world().resource::<AccessibilityPolicy>().text_scale(),
+            dtx_config::TextScale::XLarge
+        );
+        assert!(
+            !app.world()
+                .resource::<SettingsSaveStatus>()
+                .last_apply_complete
+        );
+    }
+
+    #[test]
+    fn validation_failure_syncs_available_prompt_without_other_runtime_resources() {
+        let mut draft = fixture_draft();
+        draft.config.entry.accessibility.prompt_source = PromptSourceMode::Keyboard;
+        draft.config.draft.accessibility.prompt_source = PromptSourceMode::MidiKit;
+        draft.config.draft.audio.master_volume = f32::NAN;
+        let mut app = App::new();
+        app.add_message::<ApplySettings>()
+            .insert_resource(draft)
+            .insert_resource(writable_access())
+            .insert_resource(paths("validation-prompt-only"))
+            .init_resource::<SettingsSaveStatus>()
+            .insert_resource(PromptSourcePreference::Automatic)
+            .add_systems(Update, apply_settings_messages);
+        app.world_mut().write_message(ApplySettings);
+
+        app.update();
+
+        assert_eq!(
+            *app.world().resource::<PromptSourcePreference>(),
+            PromptSourcePreference::Always(InputSource::Keyboard)
+        );
+    }
+
+    #[test]
+    fn complete_input_quartet_syncs_without_policy_or_prompt_resources() {
+        let draft = three_dirty_domains();
+        let mut app = App::new();
+        app.add_message::<ApplySettings>()
+            .insert_resource(draft)
+            .insert_resource(writable_access())
+            .insert_resource(paths("input-quartet-only"))
+            .init_resource::<SettingsSaveStatus>()
+            .init_resource::<ActiveInputProfiles>()
+            .init_resource::<ActiveInputIdentity>()
+            .init_resource::<BindResolver>()
+            .init_resource::<LiveBindings>()
+            .add_systems(Update, apply_settings_messages);
+        app.world_mut().write_message(ApplySettings);
+
+        app.update();
+
+        let identity = app.world().resource::<ActiveInputIdentity>();
+        assert_eq!(identity.keyboard_profile, "Custom keyboard");
+        assert_eq!(identity.midi_profile, "Custom MIDI");
+        assert_eq!(
+            app.world()
+                .resource::<ActiveInputProfiles>()
+                .midi
+                .velocity_threshold,
+            42
+        );
+        assert!(app
+            .world()
+            .resource::<BindResolver>()
+            .system_for_key(KeyCode::KeyQ)
+            .any(|verb| verb == SystemVerb::Confirm));
+        assert_eq!(
+            app.world()
+                .resource::<LiveBindings>()
+                .0
+                .midi
+                .velocity_threshold,
+            42
+        );
+    }
+
+    #[test]
+    fn incomplete_input_quartet_does_not_publish_a_torn_snapshot() {
+        let draft = three_dirty_domains();
+        let initial_threshold = ActiveInputProfiles::default().midi.velocity_threshold;
+        let mut app = App::new();
+        app.add_message::<ApplySettings>()
+            .insert_resource(draft)
+            .insert_resource(writable_access())
+            .insert_resource(paths("incomplete-input-quartet"))
+            .init_resource::<SettingsSaveStatus>()
+            .init_resource::<ActiveInputProfiles>()
+            .insert_resource(ActiveInputIdentity {
+                keyboard_profile: "sentinel keyboard".into(),
+                midi_profile: "sentinel MIDI".into(),
+                ..Default::default()
+            })
+            .init_resource::<BindResolver>()
+            .add_systems(Update, apply_settings_messages);
+        app.world_mut().write_message(ApplySettings);
+
+        app.update();
+
+        let identity = app.world().resource::<ActiveInputIdentity>();
+        assert_eq!(identity.keyboard_profile, "sentinel keyboard");
+        assert_eq!(identity.midi_profile, "sentinel MIDI");
+        assert_eq!(
+            app.world()
+                .resource::<ActiveInputProfiles>()
+                .midi
+                .velocity_threshold,
+            initial_threshold
+        );
+        assert!(!app
+            .world()
+            .resource::<BindResolver>()
+            .system_for_key(KeyCode::KeyQ)
+            .any(|verb| verb == SystemVerb::Confirm));
+        assert!(
+            app.world()
+                .resource::<SettingsSaveStatus>()
+                .last_apply_complete
         );
     }
 }
