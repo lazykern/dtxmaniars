@@ -20,3 +20,6 @@ dtx-persistence = { workspace = true }
 dtx-ui = { workspace = true }
 game-shell = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+gameplay-drums = { workspace = true }
