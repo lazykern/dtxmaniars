@@ -38,7 +38,13 @@ impl Plugin for GameSettingsPlugin {
                 Update,
                 (
                     persistence::apply_settings_messages.after(exit::handle_exit_choices),
-                    rows::apply_preview_messages.after(persistence::apply_settings_messages),
+                    rows::apply_preview_messages
+                        .in_set(rows::SettingsPreviewApplySet)
+                        .after(navigation::consume_settings_navigation)
+                        .after(persistence::apply_settings_messages)
+                        .before(game_shell::PromptSourceSyncSet)
+                        .before(dtx_ui::widget::nav_legend::PromptBarUpdateSet)
+                        .before(dtx_ui::SemanticTypographyUpdate),
                 ),
             )
             .add_systems(

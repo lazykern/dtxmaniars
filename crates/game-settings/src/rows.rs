@@ -50,6 +50,10 @@ pub struct PreviewChanged {
     pub config: Config,
 }
 
+/// Same-frame application point for reversible Settings previews.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SettingsPreviewApplySet;
+
 /// Exact transaction snapshot for one ordinary row-edit interaction.
 #[derive(Resource, Debug, Clone, Default, PartialEq)]
 pub struct SettingsEditSnapshot {
@@ -473,5 +477,68 @@ mod tests {
             AccessibilityPolicy::from(&draft.config.entry.accessibility)
         );
         assert_eq!(prompt, PromptSourcePreference::Automatic);
+    }
+
+    #[test]
+    fn preview_updates_prompt_device_and_semantic_font_in_the_same_frame() {
+        use bevy::text::FontSize;
+        use dtx_ui::widget::nav_legend::{PromptBar, PromptDevice, PromptSpec};
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<game_shell::NavContextStack>()
+            .init_resource::<ButtonInput<bevy::input::keyboard::KeyCode>>()
+            .init_resource::<ButtonInput<bevy::input::mouse::MouseButton>>()
+            .add_message::<dtx_input::SystemVerbHit>()
+            .add_plugins(dtx_ui::plugin)
+            .add_plugins(game_shell::navigation::plugin)
+            .init_resource::<dtx_input::ActiveInputProfiles>()
+            .add_message::<PreviewChanged>()
+            .add_systems(
+                Update,
+                apply_preview_messages
+                    .in_set(SettingsPreviewApplySet)
+                    .before(game_shell::PromptSourceSyncSet)
+                    .before(dtx_ui::widget::nav_legend::PromptBarUpdateSet)
+                    .before(dtx_ui::SemanticTypographyUpdate),
+            );
+        let prompt = app
+            .world_mut()
+            .spawn(PromptBar {
+                spec: PromptSpec::default(),
+                device: PromptDevice::Keyboard,
+            })
+            .id();
+        let label = app
+            .world_mut()
+            .spawn((
+                TextFont::from_font_size(16.0),
+                dtx_ui::SemanticText(dtx_ui::TypographyRole::Body),
+            ))
+            .id();
+        let mut config = Config::default();
+        config.accessibility.prompt_source = PromptSourceMode::Mouse;
+        config.accessibility.text_scale = dtx_config::TextScale::Large;
+        app.world_mut().write_message(PreviewChanged {
+            effect: PreviewEffect::PromptSource,
+            config: config.clone(),
+        });
+        app.world_mut().write_message(PreviewChanged {
+            effect: PreviewEffect::Accessibility,
+            config,
+        });
+
+        app.update();
+
+        assert_eq!(
+            app.world().get::<PromptBar>(prompt).map(|bar| bar.device),
+            Some(PromptDevice::Mouse)
+        );
+        assert_eq!(
+            app.world()
+                .get::<TextFont>(label)
+                .map(|font| font.font_size),
+            Some(FontSize::Px(20.0))
+        );
     }
 }
