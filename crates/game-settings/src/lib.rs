@@ -86,9 +86,9 @@ mod tests {
         time::{SystemTime, UNIX_EPOCH},
     };
 
-    use bevy::input::{ButtonState, keyboard::KeyboardInput};
+    use bevy::input::{keyboard::KeyboardInput, ButtonState};
     use bevy::prelude::*;
-    use dtx_config::settings::{SettingId, descriptor};
+    use dtx_config::settings::{descriptor, SettingId};
     use dtx_core::EChannel;
     use dtx_input::{
         ActiveInputIdentity, ActiveInputProfiles, BindResolver, InputReadiness, KeyCode,
@@ -127,27 +127,23 @@ mod tests {
         app.update();
 
         assert!(app.world().get_resource::<state::SettingsState>().is_some());
-        assert!(
-            app.world()
-                .get_resource::<model::SettingsDeepLink>()
-                .is_some()
-        );
+        assert!(app
+            .world()
+            .get_resource::<model::SettingsDeepLink>()
+            .is_some());
         assert!(app.world().get_resource::<dtx_library::SongDb>().is_none());
-        assert!(
-            app.world()
-                .get_resource::<dtx_input::MidiConnected>()
-                .is_none()
-        );
-        assert!(
-            app.world()
-                .get_resource::<dtx_input::ActiveInputProfiles>()
-                .is_none()
-        );
-        assert!(
-            app.world()
-                .get_resource::<dtx_input::InputReadiness>()
-                .is_none()
-        );
+        assert!(app
+            .world()
+            .get_resource::<dtx_input::MidiConnected>()
+            .is_none());
+        assert!(app
+            .world()
+            .get_resource::<dtx_input::ActiveInputProfiles>()
+            .is_none());
+        assert!(app
+            .world()
+            .get_resource::<dtx_input::InputReadiness>()
+            .is_none());
     }
 
     #[test]
@@ -426,14 +422,13 @@ mod tests {
             .draft
             .active
             .clone();
-        assert!(
-            app.world()
-                .resource::<draft::SettingsDraft>()
-                .keyboard_registry
-                .draft
-                .profiles
-                .contains_key(&editable_keyboard)
-        );
+        assert!(app
+            .world()
+            .resource::<draft::SettingsDraft>()
+            .keyboard_registry
+            .draft
+            .profiles
+            .contains_key(&editable_keyboard));
 
         app.world_mut().write_message(capture::BeginBindingCapture {
             target: rows::BindingTarget::KeyboardSystem(SystemVerb::Confirm),
@@ -449,24 +444,22 @@ mod tests {
             bevy::input::keyboard::Key::Character("q".into()),
         ));
         app.update();
-        assert!(
-            !app.world()
-                .resource::<capture::BindingCaptureState>()
-                .is_open()
-        );
+        assert!(!app
+            .world()
+            .resource::<capture::BindingCaptureState>()
+            .is_open());
         assert_eq!(
             app.world()
                 .resource::<draft::SettingsDraft>()
                 .dirty_domains(),
             [draft::SettingsDomain::KeyboardRegistry]
         );
-        assert!(
-            app.world()
-                .resource::<draft::SettingsDraft>()
-                .draft_resolver()
-                .system_for_key(KeyCode::KeyQ)
-                .any(|verb| verb == SystemVerb::Confirm)
-        );
+        assert!(app
+            .world()
+            .resource::<draft::SettingsDraft>()
+            .draft_resolver()
+            .system_for_key(KeyCode::KeyQ)
+            .any(|verb| verb == SystemVerb::Confirm));
         assert_eq!(
             app.world()
                 .resource::<BindResolver>()
@@ -666,12 +659,11 @@ mod tests {
                 .dirty_domains(),
             []
         );
-        assert!(
-            app.world()
-                .resource::<BindResolver>()
-                .system_for_key(KeyCode::KeyQ)
-                .any(|verb| verb == SystemVerb::Confirm)
-        );
+        assert!(app
+            .world()
+            .resource::<BindResolver>()
+            .system_for_key(KeyCode::KeyQ)
+            .any(|verb| verb == SystemVerb::Confirm));
         assert!(!app.world().resource::<exit::DirtyExitModal>().open);
         assert_eq!(
             current_approvals(&app),
