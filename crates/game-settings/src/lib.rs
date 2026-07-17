@@ -7,6 +7,7 @@ pub mod model;
 pub mod navigation;
 pub mod pages;
 pub mod state;
+pub mod ui;
 
 /// Marker for entities owned by the Settings screen lifecycle.
 #[derive(Component)]
@@ -21,7 +22,11 @@ impl Plugin for GameSettingsPlugin {
         app.init_resource::<state::SettingsState>()
             .init_resource::<model::SettingsDeepLink>()
             .add_plugins(navigation::plugin)
-            .add_systems(OnEnter(AppState::Settings), state::enter_settings)
+            .add_plugins(ui::plugin)
+            .add_systems(
+                OnEnter(AppState::Settings),
+                (state::enter_settings, ui::spawn_settings_shell).chain(),
+            )
             .add_systems(
                 OnExit(AppState::Settings),
                 (
