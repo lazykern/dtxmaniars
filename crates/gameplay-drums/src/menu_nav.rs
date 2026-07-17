@@ -86,6 +86,25 @@ fn set_stack(stack: &mut NavContextStack, ctx: Option<NavContext>) {
     }
 }
 
+fn relinquish_transitional_contexts(stack: &mut NavContextStack) {
+    for context in [
+        NavContext::Home,
+        NavContext::SongSelectSongs,
+        NavContext::SongSelectDifficulty,
+        NavContext::SongReadyBrowse,
+        NavContext::SongReadyEdit,
+        NavContext::Results,
+        NavContext::SongLoading,
+        NavContext::LayoutEditor,
+        NavContext::PauseMenu,
+        NavContext::PracticeSetupSettings,
+        NavContext::PracticeSetupPreview,
+        NavContext::LiveGameplay,
+    ] {
+        stack.pop(context);
+    }
+}
+
 fn publish_nav_context(
     app_state: Res<State<AppState>>,
     pause: Res<State<PauseState>>,
@@ -95,6 +114,13 @@ fn publish_nav_context(
     practice: Option<Res<crate::practice::PracticeFlow>>,
     mut stack: ResMut<NavContextStack>,
 ) {
+    // Settings publishes and layers its own focus/overlay contexts in
+    // NavStackRefineSet. Relinquish only bases owned by this transitional
+    // publisher: clearing the whole stack would erase Settings overlays.
+    if *app_state.get() == AppState::Settings {
+        relinquish_transitional_contexts(&mut stack);
+        return;
+    }
     let next = owning_context(
         app_state.get(),
         pause.get(),
@@ -253,5 +279,45 @@ mod tests {
         assert_eq!(stack.top(), Some(NavContext::SongSelectSongs));
         set_stack(&mut stack, None);
         assert_eq!(stack.top(), None, "previous context must not linger");
+    }
+
+    #[test]
+    fn settings_relinquishment_removes_every_stale_context_and_preserves_owners() {
+        let mut stack = NavContextStack::default();
+        for context in [
+            NavContext::SettingsTabs,
+            NavContext::SettingsRows,
+            NavContext::SettingsEdit,
+            NavContext::ModalDialog,
+            NavContext::BindingCapture,
+            NavContext::Home,
+            NavContext::SongSelectSongs,
+            NavContext::SongSelectDifficulty,
+            NavContext::SongReadyBrowse,
+            NavContext::SongReadyEdit,
+            NavContext::SongLoading,
+            NavContext::PracticeSetupSettings,
+            NavContext::PracticeSetupPreview,
+            NavContext::PauseMenu,
+            NavContext::Results,
+            NavContext::LayoutEditor,
+            NavContext::LiveGameplay,
+        ] {
+            stack.push(context);
+        }
+
+        relinquish_transitional_contexts(&mut stack);
+
+        for expected in [
+            NavContext::BindingCapture,
+            NavContext::ModalDialog,
+            NavContext::SettingsEdit,
+            NavContext::SettingsRows,
+            NavContext::SettingsTabs,
+        ] {
+            assert_eq!(stack.top(), Some(expected));
+            stack.pop(expected);
+        }
+        assert_eq!(stack.top(), None);
     }
 }
