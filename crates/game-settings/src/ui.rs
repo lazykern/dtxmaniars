@@ -1,0 +1,798 @@
+//! Responsive chrome and pointer parity for chart-independent Settings.
+
+use bevy::{prelude::*, ui::UiSystems, window::PrimaryWindow};
+use dtx_ui::{
+    widget::nav_legend::{
+        PromptAction, PromptBar, PromptBarBundle, PromptBarUpdateSet, PromptSpec, PromptTrigger,
+    },
+    SemanticText, StateMarker, Theme, ThemeResource, TypographyRole,
+};
+use game_shell::{InputSource, MouseIntent, NavAction, NavRouterSet, SystemVerb};
+
+use crate::{
+    model::{RowAvailability, RowId, SettingsPage, SettingsRow},
+    navigation::reduce_navigation,
+    state::{SettingsFocus, SettingsState},
+    SettingsEntity,
+};
+
+const CATEGORY_SCROLL_BREAKPOINT: f32 = 1280.0;
+
+/// Width policy for the fixed-order category strip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CategoryLayout {
+    SingleLine,
+    HorizontalScroll,
+}
+
+/// Select the category strip policy using logical window pixels.
+pub fn category_layout(logical_width: f32) -> CategoryLayout {
+    if logical_width < CATEGORY_SCROLL_BREAKPOINT {
+        CategoryLayout::HorizontalScroll
+    } else {
+        CategoryLayout::SingleLine
+    }
+}
+
+/// Return the smallest clamped scroll offset that reveals a tab.
+pub fn reveal_offset(
+    current: f32,
+    viewport_width: f32,
+    tab_start: f32,
+    tab_end: f32,
+    max_offset: f32,
+) -> f32 {
+    let next = if tab_start < current {
+        tab_start
+    } else if tab_end > current + viewport_width {
+        tab_end - viewport_width
+    } else {
+        current
+    };
+    next.clamp(0.0, max_offset.max(0.0))
+}
+
+#[derive(Component)]
+struct SettingsCategoryViewport;
+
+#[derive(Component)]
+struct SettingsCategoryStrip;
+
+#[derive(Component)]
+struct SettingsPageContent {
+    page: SettingsPage,
+    readiness: dtx_input::InputReadiness,
+}
+
+#[derive(Component)]
+struct SettingsDescription;
+
+/// Reserved for PR6 transaction status without implementing transactions.
+#[derive(Component)]
+pub struct SettingsDirtyBarSlot;
+
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+struct SettingsTabButton(SettingsPage);
+
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+struct SettingsTabLabel(SettingsPage);
+
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+struct SettingsRowButton(usize);
+
+/// Stable row identity attached to each rendered row entity.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettingsRowEntity(pub RowId);
+
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+struct SettingsRowLabel {
+    index: usize,
+    id: RowId,
+    disabled: bool,
+}
+
+#[derive(Component)]
+struct SettingsPromptBar;
+
+/// Binding-aware prompts for the active semantic focus level.
+pub fn prompt_spec(focus: SettingsFocus) -> PromptSpec {
+    match focus {
+        SettingsFocus::Tabs => PromptSpec::new(vec![
+            PromptAction::new(
+                "Category",
+                [
+                    PromptTrigger::Verb(SystemVerb::NavigateLeft),
+                    PromptTrigger::Verb(SystemVerb::NavigateRight),
+                ],
+            ),
+            PromptAction::new("Open", [PromptTrigger::Verb(SystemVerb::Confirm)]),
+            PromptAction::new("Home", [PromptTrigger::Verb(SystemVerb::Back)]),
+        ]),
+        SettingsFocus::Rows { .. } => PromptSpec::new(vec![
+            PromptAction::new(
+                "Move",
+                [
+                    PromptTrigger::Verb(SystemVerb::NavigateUp),
+                    PromptTrigger::Verb(SystemVerb::NavigateDown),
+                ],
+            ),
+            PromptAction::new("Open", [PromptTrigger::Verb(SystemVerb::Confirm)]),
+            PromptAction::new("Categories", [PromptTrigger::Verb(SystemVerb::Back)]),
+        ]),
+        SettingsFocus::Edit { .. } => PromptSpec::new(vec![
+            PromptAction::new(
+                "Adjust",
+                [
+                    PromptTrigger::Verb(SystemVerb::Decrease),
+                    PromptTrigger::Verb(SystemVerb::Increase),
+                ],
+            ),
+            PromptAction::new("Keep", [PromptTrigger::Verb(SystemVerb::Confirm)]),
+            PromptAction::new("Cancel", [PromptTrigger::Verb(SystemVerb::Back)]),
+        ]),
+    }
+}
+
+fn mouse_action(verb: SystemVerb) -> NavAction {
+    NavAction {
+        verb,
+        source: InputSource::Mouse,
+        coarse: false,
+        repeated: false,
+    }
+}
+
+pub(super) fn spawn_settings_shell(
+    mut commands: Commands,
+    state: Res<SettingsState>,
+    theme: Option<Res<ThemeResource>>,
+    readiness: Option<Res<dtx_input::InputReadiness>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+) {
+    let theme = theme.as_deref().copied().unwrap_or_default().0;
+    let readiness = readiness.as_deref().cloned().unwrap_or_default();
+    let width = windows
+        .single()
+        .map_or(CATEGORY_SCROLL_BREAKPOINT, Window::width);
+    let layout = category_layout(width);
+
+    commands
+        .spawn((
+            SettingsEntity,
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::all(Val::Px(24.0)),
+                row_gap: Val::Px(14.0),
+                ..default()
+            },
+            BackgroundColor(theme.bg_bottom),
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Text::new("SETTINGS"),
+                Theme::font(36.0),
+                SemanticText(TypographyRole::Title),
+                TextColor(theme.text_primary),
+            ));
+            spawn_category_bar(root, &theme, state.page, state.focus, layout);
+            root.spawn((
+                SettingsPageContent {
+                    page: state.page,
+                    readiness: readiness.clone(),
+                },
+                Node {
+                    width: Val::Percent(100.0),
+                    flex_grow: 1.0,
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(8.0),
+                    padding: UiRect::all(Val::Px(16.0)),
+                    overflow: Overflow::scroll_y(),
+                    ..default()
+                },
+                BackgroundColor(theme.panel_bg),
+            ))
+            .with_children(|content| spawn_page_rows(content, &theme, &state, &readiness));
+            root.spawn((
+                SettingsDescription,
+                Text::new(description_text(&state, &readiness)),
+                Theme::font(16.0),
+                SemanticText(TypographyRole::Body),
+                TextColor(theme.text_secondary),
+                Node {
+                    min_height: Val::Px(44.0),
+                    ..default()
+                },
+            ));
+            root.spawn((
+                SettingsDirtyBarSlot,
+                Node {
+                    width: Val::Percent(100.0),
+                    min_height: Val::Px(1.0),
+                    ..default()
+                },
+            ));
+            root.spawn((
+                SettingsPromptBar,
+                PromptBarBundle::new(prompt_spec(state.focus)),
+            ));
+        });
+}
+
+fn spawn_category_bar(
+    root: &mut ChildSpawnerCommands,
+    theme: &Theme,
+    selected: SettingsPage,
+    focus: SettingsFocus,
+    layout: CategoryLayout,
+) {
+    root.spawn((
+        SettingsCategoryViewport,
+        ScrollPosition::default(),
+        Node {
+            width: Val::Percent(100.0),
+            overflow: category_overflow(layout),
+            ..default()
+        },
+    ))
+    .with_children(|viewport| {
+        viewport
+            .spawn((
+                SettingsCategoryStrip,
+                Node {
+                    min_width: Val::Px(1_032.0),
+                    flex_direction: FlexDirection::Row,
+                    flex_wrap: FlexWrap::NoWrap,
+                    column_gap: Val::Px(8.0),
+                    ..default()
+                },
+            ))
+            .with_children(|strip| {
+                for page in SettingsPage::ALL {
+                    strip
+                        .spawn((
+                            Button,
+                            SettingsTabButton(page),
+                            Node {
+                                min_width: Val::Px(122.0),
+                                height: Val::Px(48.0),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                padding: UiRect::horizontal(Val::Px(12.0)),
+                                border: UiRect::all(Val::Px(2.0)),
+                                ..default()
+                            },
+                            BackgroundColor(theme.stage_panel_bg),
+                            BorderColor::all(if page == selected {
+                                theme.accent
+                            } else {
+                                theme.stage_panel_border
+                            }),
+                        ))
+                        .with_children(|button| {
+                            button.spawn((
+                                SettingsTabLabel(page),
+                                Text::new(tab_text(page, selected, focus)),
+                                Theme::font(16.0),
+                                SemanticText(TypographyRole::Label),
+                                TextColor(theme.text_primary),
+                            ));
+                        });
+                }
+            });
+    });
+}
+
+const fn category_overflow(layout: CategoryLayout) -> Overflow {
+    match layout {
+        CategoryLayout::SingleLine => Overflow::visible(),
+        CategoryLayout::HorizontalScroll => Overflow::scroll_x(),
+    }
+}
+
+fn tab_text(page: SettingsPage, selected: SettingsPage, focus: SettingsFocus) -> String {
+    let label = page.label().to_ascii_uppercase();
+    if page != selected {
+        return label;
+    }
+    if focus == SettingsFocus::Tabs {
+        format!(
+            "{} {} {label}",
+            StateMarker::Focus.label(),
+            StateMarker::Selected.label()
+        )
+    } else {
+        format!("{} {label}", StateMarker::Selected.label())
+    }
+}
+
+fn row_text(row: &SettingsRow, index: usize, focus: SettingsFocus) -> String {
+    if matches!(focus, SettingsFocus::Rows { index: focused } | SettingsFocus::Edit { index: focused } if focused == index)
+    {
+        format!("{} {}", StateMarker::Focus.label(), row.label)
+    } else if row.availability != RowAvailability::Enabled {
+        format!("{} {}", StateMarker::Disabled.label(), row.label)
+    } else {
+        row.label.clone()
+    }
+}
+
+fn spawn_page_rows(
+    content: &mut ChildSpawnerCommands,
+    theme: &Theme,
+    state: &SettingsState,
+    readiness: &dtx_input::InputReadiness,
+) {
+    let rows = crate::pages::rows(state.page, readiness);
+    if rows.is_empty() {
+        content.spawn((
+            Text::new(state.page.empty_message()),
+            Theme::font(16.0),
+            SemanticText(TypographyRole::Body),
+            TextColor(theme.text_secondary),
+        ));
+        return;
+    }
+
+    for (index, row) in rows.iter().enumerate() {
+        let disabled = row.availability != RowAvailability::Enabled;
+        content
+            .spawn((
+                Button,
+                SettingsRowButton(index),
+                SettingsRowEntity(row.id),
+                Node {
+                    width: Val::Percent(100.0),
+                    min_height: Val::Px(56.0),
+                    flex_direction: FlexDirection::Column,
+                    justify_content: JustifyContent::Center,
+                    padding: UiRect::axes(Val::Px(14.0), Val::Px(8.0)),
+                    border: UiRect::all(Val::Px(2.0)),
+                    ..default()
+                },
+                BackgroundColor(theme.stage_panel_bg),
+                BorderColor::all(theme.stage_panel_border),
+            ))
+            .with_children(|row_entity| {
+                row_entity.spawn((
+                    SettingsRowLabel {
+                        index,
+                        id: row.id,
+                        disabled,
+                    },
+                    Text::new(row_text(row, index, state.focus)),
+                    Theme::font(16.0),
+                    SemanticText(TypographyRole::Label),
+                    TextColor(if disabled {
+                        theme.text_secondary
+                    } else {
+                        theme.text_primary
+                    }),
+                ));
+                if !row.description.is_empty() {
+                    row_entity.spawn((
+                        Text::new(row.description.clone()),
+                        Theme::font(14.0),
+                        SemanticText(TypographyRole::Body),
+                        TextColor(theme.text_secondary),
+                    ));
+                }
+                if let RowAvailability::Disabled { reason } = &row.availability {
+                    row_entity.spawn((
+                        Text::new(reason.clone()),
+                        Theme::font(14.0),
+                        SemanticText(TypographyRole::Hint),
+                        TextColor(theme.text_secondary),
+                    ));
+                }
+            });
+    }
+}
+
+fn description_text(state: &SettingsState, readiness: &dtx_input::InputReadiness) -> String {
+    let rows = crate::pages::rows(state.page, readiness);
+    let index = match state.focus {
+        SettingsFocus::Rows { index } | SettingsFocus::Edit { index } => Some(index),
+        SettingsFocus::Tabs => None,
+    };
+    index.and_then(|index| rows.get(index)).map_or_else(
+        || format!("{} settings.", state.page.label()),
+        |row| row.description.clone(),
+    )
+}
+
+fn pointer_input(
+    mut state: ResMut<SettingsState>,
+    readiness: Option<Res<dtx_input::InputReadiness>>,
+    tabs: Query<(&Interaction, &SettingsTabButton), Changed<Interaction>>,
+    rows: Query<(&Interaction, &SettingsRowButton), Changed<Interaction>>,
+    mut mouse_intents: MessageWriter<MouseIntent>,
+) {
+    let fallback = dtx_input::InputReadiness::default();
+    let readiness = readiness.as_deref().unwrap_or(&fallback);
+    let mut pressed = false;
+
+    for (interaction, tab) in &tabs {
+        if *interaction != Interaction::Pressed {
+            continue;
+        }
+        pressed = true;
+        state.focus = SettingsFocus::Tabs;
+        while state.page != tab.0 {
+            let current_rows = crate::pages::rows(state.page, readiness);
+            reduce_navigation(
+                &mut state,
+                &current_rows,
+                mouse_action(SystemVerb::NavigateRight),
+            );
+        }
+    }
+
+    for (interaction, row) in &rows {
+        if *interaction != Interaction::Pressed {
+            continue;
+        }
+        pressed = true;
+        let current_rows = crate::pages::rows(state.page, readiness);
+        state.focus = SettingsFocus::Rows { index: row.0 };
+        reduce_navigation(&mut state, &current_rows, mouse_action(SystemVerb::Confirm));
+    }
+
+    if pressed {
+        mouse_intents.write(MouseIntent);
+    }
+}
+
+fn sync_focus_markers(
+    state: Res<SettingsState>,
+    readiness: Option<Res<dtx_input::InputReadiness>>,
+    mut tabs: Query<(&SettingsTabLabel, &mut Text), Without<SettingsRowLabel>>,
+    mut rows: Query<(&SettingsRowLabel, &mut Text), Without<SettingsTabLabel>>,
+) {
+    let fallback = dtx_input::InputReadiness::default();
+    let readiness = readiness.as_deref().unwrap_or(&fallback);
+    let page_rows = crate::pages::rows(state.page, readiness);
+    for (tab, mut text) in &mut tabs {
+        let next = tab_text(tab.0, state.page, state.focus);
+        if text.0 != next {
+            text.0 = next;
+        }
+    }
+    for (label, mut text) in &mut rows {
+        let Some(row) = page_rows.get(label.index).filter(|row| row.id == label.id) else {
+            continue;
+        };
+        debug_assert_eq!(label.disabled, row.availability != RowAvailability::Enabled);
+        let next = row_text(row, label.index, state.focus);
+        if text.0 != next {
+            text.0 = next;
+        }
+    }
+}
+
+fn sync_page_content(
+    mut commands: Commands,
+    state: Res<SettingsState>,
+    theme: Option<Res<ThemeResource>>,
+    readiness: Option<Res<dtx_input::InputReadiness>>,
+    mut content: Query<(Entity, &mut SettingsPageContent)>,
+    mut descriptions: Query<&mut Text, With<SettingsDescription>>,
+) {
+    let theme = theme.as_deref().copied().unwrap_or_default().0;
+    let readiness = readiness.as_deref().cloned().unwrap_or_default();
+    for (entity, mut rendered) in &mut content {
+        if rendered.page == state.page && rendered.readiness == readiness {
+            continue;
+        }
+        rendered.page = state.page;
+        rendered.readiness = readiness.clone();
+        commands
+            .entity(entity)
+            .despawn_children()
+            .with_children(|parent| {
+                spawn_page_rows(parent, &theme, &state, &readiness);
+            });
+    }
+    for mut text in &mut descriptions {
+        let next = description_text(&state, &readiness);
+        if text.0 != next {
+            text.0 = next;
+        }
+    }
+}
+
+fn sync_prompt(
+    state: Res<SettingsState>,
+    mut prompts: Query<&mut PromptBar, With<SettingsPromptBar>>,
+) {
+    if !state.is_changed() {
+        return;
+    }
+    let spec = prompt_spec(state.focus);
+    for mut prompt in &mut prompts {
+        if prompt.spec != spec {
+            prompt.spec = spec.clone();
+        }
+    }
+}
+
+fn sync_category_layout(
+    windows: Query<&Window, (With<PrimaryWindow>, Changed<Window>)>,
+    mut viewports: Query<&mut Node, With<SettingsCategoryViewport>>,
+) {
+    let Ok(window) = windows.single() else {
+        return;
+    };
+    let overflow = category_overflow(category_layout(window.width()));
+    for mut node in &mut viewports {
+        node.overflow = overflow;
+    }
+}
+
+fn reveal_selected_tab(
+    state: Res<SettingsState>,
+    mut viewports: Query<
+        (
+            &ComputedNode,
+            &bevy::ui::UiGlobalTransform,
+            &mut ScrollPosition,
+        ),
+        With<SettingsCategoryViewport>,
+    >,
+    tabs: Query<(
+        &SettingsTabButton,
+        &ComputedNode,
+        &bevy::ui::UiGlobalTransform,
+    )>,
+) {
+    let Some((_, tab_node, tab_transform)) = tabs.iter().find(|(tab, _, _)| tab.0 == state.page)
+    else {
+        return;
+    };
+    for (viewport_node, viewport_transform, mut scroll) in &mut viewports {
+        let viewport_inv = viewport_node.inverse_scale_factor();
+        let viewport_width = viewport_node.size().x * viewport_inv;
+        if viewport_width <= 0.0 {
+            continue;
+        }
+        let viewport_left = viewport_transform.translation.x * viewport_inv - viewport_width / 2.0;
+        let tab_inv = tab_node.inverse_scale_factor();
+        let tab_width = tab_node.size().x * tab_inv;
+        let tab_left = tab_transform.translation.x * tab_inv - tab_width / 2.0;
+        let tab_start = scroll.0.x + tab_left - viewport_left;
+        let tab_end = tab_start + tab_width;
+        let max_offset =
+            (viewport_node.content_size().x - viewport_node.size().x).max(0.0) * viewport_inv;
+        let next = reveal_offset(scroll.0.x, viewport_width, tab_start, tab_end, max_offset);
+        if scroll.0.x != next {
+            scroll.0.x = next;
+        }
+    }
+}
+
+pub(super) fn plugin(app: &mut App) {
+    app.add_message::<MouseIntent>()
+        .add_systems(
+            Update,
+            pointer_input
+                .before(NavRouterSet)
+                .run_if(in_state(game_shell::AppState::Settings)),
+        )
+        .add_systems(
+            Update,
+            (
+                sync_page_content,
+                sync_focus_markers,
+                sync_prompt,
+                sync_category_layout,
+            )
+                .chain()
+                .after(crate::navigation::consume_settings_navigation)
+                .before(PromptBarUpdateSet)
+                .run_if(in_state(game_shell::AppState::Settings)),
+        )
+        .add_systems(
+            PostUpdate,
+            reveal_selected_tab
+                .after(UiSystems::Layout)
+                .run_if(in_state(game_shell::AppState::Settings)),
+        );
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::prelude::*;
+    use dtx_ui::widget::nav_legend::PromptBar;
+    use game_shell::{MouseIntent, NavAction};
+
+    use super::*;
+    use crate::{
+        model::SettingsPage,
+        state::{SettingsFocus, SettingsState},
+    };
+
+    #[test]
+    fn category_bar_fits_reference_widths_and_scrolls_narrow_widths() {
+        assert_eq!(category_layout(1280.0), CategoryLayout::SingleLine);
+        assert_eq!(category_layout(1920.0), CategoryLayout::SingleLine);
+        assert_eq!(category_layout(900.0), CategoryLayout::HorizontalScroll);
+    }
+
+    #[test]
+    fn category_labels_are_exact_uppercase_and_stably_ordered() {
+        assert_eq!(
+            SettingsPage::ALL.map(|page| page.label().to_ascii_uppercase()),
+            [
+                "SETUP",
+                "CONTROLS",
+                "KIT",
+                "AUDIO",
+                "GAMEPLAY",
+                "VISUALS",
+                "LIBRARY",
+                "ACCESSIBILITY",
+            ]
+        );
+    }
+
+    #[test]
+    fn reveal_offset_clamps_and_moves_only_when_selected_tab_is_hidden() {
+        assert_eq!(reveal_offset(0.0, 400.0, 40.0, 120.0, 600.0), 0.0);
+        assert_eq!(reveal_offset(0.0, 400.0, 430.0, 510.0, 600.0), 110.0);
+        assert_eq!(reveal_offset(350.0, 400.0, 280.0, 340.0, 600.0), 280.0);
+        assert_eq!(reveal_offset(590.0, 400.0, 950.0, 1050.0, 600.0), 600.0);
+    }
+
+    #[test]
+    fn prompts_match_each_semantic_focus_level() {
+        let labels = |focus| {
+            prompt_spec(focus)
+                .actions
+                .into_iter()
+                .map(|action| action.text)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(labels(SettingsFocus::Tabs), ["Category", "Open", "Home"]);
+        assert_eq!(
+            labels(SettingsFocus::Rows { index: 0 }),
+            ["Move", "Open", "Categories"]
+        );
+        assert_eq!(
+            labels(SettingsFocus::Edit { index: 0 }),
+            ["Adjust", "Keep", "Cancel"]
+        );
+    }
+
+    #[test]
+    fn hovered_tab_is_inert_but_pressed_tab_commits_once_with_text_markers() {
+        let mut app = App::new();
+        app.insert_resource(SettingsState::default())
+            .add_message::<MouseIntent>()
+            .add_message::<NavAction>()
+            .add_systems(Update, (pointer_input, sync_focus_markers).chain());
+        let button = app
+            .world_mut()
+            .spawn((
+                SettingsTabButton(SettingsPage::Controls),
+                Interaction::Hovered,
+            ))
+            .id();
+        let label = app
+            .world_mut()
+            .spawn((
+                SettingsTabLabel(SettingsPage::Controls),
+                Text::new("CONTROLS"),
+            ))
+            .id();
+
+        app.update();
+
+        assert_eq!(
+            app.world().resource::<SettingsState>().page,
+            SettingsPage::Setup
+        );
+        assert_eq!(
+            app.world_mut()
+                .resource_mut::<Messages<MouseIntent>>()
+                .drain()
+                .count(),
+            0
+        );
+
+        app.world_mut()
+            .entity_mut(button)
+            .insert(Interaction::Pressed);
+        app.update();
+
+        assert_eq!(
+            *app.world().resource::<SettingsState>(),
+            SettingsState {
+                page: SettingsPage::Controls,
+                focus: SettingsFocus::Tabs,
+            }
+        );
+        assert_eq!(
+            app.world_mut()
+                .resource_mut::<Messages<MouseIntent>>()
+                .drain()
+                .count(),
+            1
+        );
+        let expected = format!(
+            "{} {} CONTROLS",
+            dtx_ui::StateMarker::Focus.label(),
+            dtx_ui::StateMarker::Selected.label()
+        );
+        assert_eq!(
+            app.world().get::<Text>(label).map(|text| &text.0),
+            Some(&expected)
+        );
+    }
+
+    #[test]
+    fn pressed_disabled_row_is_intentional_but_reducer_keeps_tabs_focus() {
+        let mut app = App::new();
+        app.insert_resource(SettingsState::default())
+            .add_message::<MouseIntent>()
+            .add_message::<NavAction>()
+            .add_systems(Update, pointer_input);
+        app.world_mut()
+            .spawn((SettingsRowButton(0), Interaction::Pressed));
+
+        app.update();
+
+        assert_eq!(
+            app.world().resource::<SettingsState>().focus,
+            SettingsFocus::Tabs
+        );
+        assert_eq!(
+            app.world_mut()
+                .resource_mut::<Messages<MouseIntent>>()
+                .drain()
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn settings_shell_spawns_without_window_theme_or_readiness() {
+        let mut app = App::new();
+        app.insert_resource(SettingsState::default())
+            .add_systems(Startup, spawn_settings_shell);
+
+        app.update();
+
+        assert_eq!(
+            app.world_mut()
+                .query_filtered::<Entity, With<crate::SettingsEntity>>()
+                .iter(app.world())
+                .count(),
+            1
+        );
+        let prompt = app
+            .world_mut()
+            .query::<&PromptBar>()
+            .iter(app.world())
+            .next();
+        assert!(prompt.is_some());
+        let visible_text = app
+            .world_mut()
+            .query::<&Text>()
+            .iter(app.world())
+            .map(|text| text.0.as_str())
+            .collect::<Vec<_>>();
+        assert!(visible_text.contains(&"Keyboard navigation is ready."));
+        assert!(visible_text.contains(&"No MIDI device is configured."));
+        assert!(
+            visible_text.contains(&"No connected MIDI device is available for throne navigation.")
+        );
+        assert_eq!(
+            visible_text
+                .iter()
+                .filter(|text| **text == "Status only")
+                .count(),
+            3
+        );
+    }
+}
