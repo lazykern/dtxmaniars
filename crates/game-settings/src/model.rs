@@ -3,7 +3,16 @@
 use bevy::prelude::Resource;
 use dtx_config::settings::SettingId;
 use dtx_core::EChannel;
+use dtx_input::profiles::{KeyboardProfile, MidiProfile};
 use dtx_input::SystemVerb;
+
+/// Settings-local active draft profiles used only for rendering and prompts.
+/// Committed runtime profiles remain untouched until Apply succeeds.
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub struct SettingsDraftProfiles {
+    pub keyboard: KeyboardProfile,
+    pub midi: MidiProfile,
+}
 
 /// Fixed top-level Settings categories.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

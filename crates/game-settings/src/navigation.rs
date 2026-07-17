@@ -233,10 +233,13 @@ pub fn consume_settings_navigation(
     mut state: ResMut<SettingsState>,
     readiness: Option<Res<dtx_input::InputReadiness>>,
     mut draft: Option<ResMut<crate::draft::SettingsDraft>>,
+    access: Option<Res<crate::session::SettingsAccess>>,
     mut snapshot: ResMut<SettingsEditSnapshot>,
     mut previews: MessageWriter<PreviewChanged>,
     mut exits: MessageWriter<crate::exit::SettingsExitRequest>,
     mut deep_link: ResMut<crate::model::SettingsDeepLink>,
+    mut captures: MessageWriter<crate::capture::BeginBindingCapture>,
+    mut profile_actions: MessageWriter<crate::pages::controls::ActivateProfileRow>,
 ) {
     let fallback = dtx_input::InputReadiness::default();
     let readiness = readiness.as_deref().unwrap_or(&fallback);
@@ -250,7 +253,8 @@ pub fn consume_settings_navigation(
         if !settings_owns_input {
             continue;
         }
-        let rows = crate::pages::rows(state.page, readiness);
+        let rows =
+            crate::pages::runtime_rows(state.page, readiness, draft.as_deref(), access.as_deref());
         let effect = reduce_navigation(&mut state, &rows, *action);
         if effect == SettingsNavEffect::ExitHome {
             exits.write(crate::exit::SettingsExitRequest(
@@ -261,6 +265,22 @@ pub fn consume_settings_navigation(
         let Some(draft) = draft.as_deref_mut() else {
             continue;
         };
+        if let SettingsNavEffect::Invoke(row_id) = effect {
+            if let Some(row) = rows.iter().find(|row| row.id == row_id) {
+                if let Some(target) = crate::rows::binding_target(row) {
+                    captures.write(crate::capture::BeginBindingCapture {
+                        target,
+                        row: row_id,
+                    });
+                    continue;
+                }
+                if matches!(row.source, crate::model::SettingsRowSource::Action(action) if action.starts_with("controls.profile."))
+                {
+                    profile_actions.write(crate::pages::controls::ActivateProfileRow(row_id));
+                    continue;
+                }
+            }
+        }
         if let Some(preview) = dispatch_settings_effect(
             &mut state,
             &rows,

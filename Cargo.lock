@@ -3364,8 +3364,10 @@ dependencies = [
  "dtx-core",
  "dtx-input",
  "dtx-library",
+ "dtx-persistence",
  "dtx-ui",
  "game-shell",
+ "thiserror 1.0.69",
 ]
 
 [[package]]

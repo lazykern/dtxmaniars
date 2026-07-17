@@ -3,8 +3,8 @@
 use bevy::{prelude::*, ui::UiSystems, window::PrimaryWindow};
 use dtx_ui::{
     widget::nav_legend::{
-        MouseGesture, PromptAction, PromptBar, PromptBarBundle, PromptBarUpdateSet, PromptSpec,
-        PromptTrigger,
+        MouseGesture, PromptAction, PromptBar, PromptBarBundle, PromptBarUpdateSet,
+        PromptProfileOverride, PromptSpec, PromptTrigger,
     },
     SemanticText, StateMarker, Theme, ThemeResource, TypographyRole,
 };
@@ -261,15 +261,23 @@ fn accept_pointer_edit(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_settings_shell(
     mut commands: Commands,
     state: Res<SettingsState>,
     theme: Option<Res<ThemeResource>>,
     readiness: Option<Res<dtx_input::InputReadiness>>,
+    draft: Option<Res<crate::draft::SettingsDraft>>,
+    access: Option<Res<crate::session::SettingsAccess>>,
+    draft_profiles: Option<Res<crate::model::SettingsDraftProfiles>>,
     windows: Query<&Window, With<PrimaryWindow>>,
 ) {
     let theme = theme.as_deref().copied().unwrap_or_default().0;
     let readiness = readiness.as_deref().cloned().unwrap_or_default();
+    let fallback_draft_profiles = crate::model::SettingsDraftProfiles::default();
+    let draft_profiles = draft_profiles
+        .as_deref()
+        .unwrap_or(&fallback_draft_profiles);
     let width = windows
         .single()
         .map_or(CATEGORY_SCROLL_BREAKPOINT, Window::width);
@@ -313,10 +321,24 @@ pub(super) fn spawn_settings_shell(
                 },
                 BackgroundColor(theme.panel_bg),
             ))
-            .with_children(|content| spawn_page_rows(content, &theme, &state, &readiness));
+            .with_children(|content| {
+                spawn_page_rows(
+                    content,
+                    &theme,
+                    &state,
+                    &readiness,
+                    draft.as_deref(),
+                    access.as_deref(),
+                );
+            });
             root.spawn((
                 SettingsDescription,
-                Text::new(description_text(&state, &readiness)),
+                Text::new(description_text(
+                    &state,
+                    &readiness,
+                    draft.as_deref(),
+                    access.as_deref(),
+                )),
                 Theme::font(16.0),
                 SemanticText(TypographyRole::Body),
                 TextColor(theme.text_secondary),
@@ -340,6 +362,10 @@ pub(super) fn spawn_settings_shell(
             root.spawn((
                 SettingsPromptBar,
                 PromptBarBundle::new(prompt_spec(state.focus)),
+                PromptProfileOverride(dtx_input::ActiveInputProfiles {
+                    keyboard: draft_profiles.keyboard.clone(),
+                    midi: draft_profiles.midi.clone(),
+                }),
             ));
         });
 }
@@ -447,8 +473,10 @@ fn spawn_page_rows(
     theme: &Theme,
     state: &SettingsState,
     readiness: &dtx_input::InputReadiness,
+    draft: Option<&crate::draft::SettingsDraft>,
+    access: Option<&crate::session::SettingsAccess>,
 ) {
-    let rows = crate::pages::rows(state.page, readiness);
+    let rows = crate::pages::runtime_rows(state.page, readiness, draft, access);
     if rows.is_empty() {
         content.spawn((
             Text::new(state.page.empty_message()),
@@ -522,8 +550,13 @@ fn spawn_page_rows(
     }
 }
 
-fn description_text(state: &SettingsState, readiness: &dtx_input::InputReadiness) -> String {
-    let rows = crate::pages::rows(state.page, readiness);
+fn description_text(
+    state: &SettingsState,
+    readiness: &dtx_input::InputReadiness,
+    draft: Option<&crate::draft::SettingsDraft>,
+    access: Option<&crate::session::SettingsAccess>,
+) -> String {
+    let rows = crate::pages::runtime_rows(state.page, readiness, draft, access);
     let index = match state.focus {
         SettingsFocus::Rows { index } | SettingsFocus::Edit { index } => Some(index),
         SettingsFocus::Tabs => None,
@@ -546,6 +579,9 @@ fn pointer_input(
     mut snapshot: Option<ResMut<crate::rows::SettingsEditSnapshot>>,
     mut deep_link: Option<ResMut<crate::model::SettingsDeepLink>>,
     mut previews: Option<MessageWriter<crate::rows::PreviewChanged>>,
+    mut captures: Option<MessageWriter<crate::capture::BeginBindingCapture>>,
+    access: Option<Res<crate::session::SettingsAccess>>,
+    mut profile_actions: Option<MessageWriter<crate::pages::controls::ActivateProfileRow>>,
 ) {
     if let Some(stack) = stack {
         if !matches!(
@@ -568,7 +604,8 @@ fn pointer_input(
             continue;
         }
         pressed = true;
-        let current_rows = crate::pages::rows(state.page, readiness);
+        let current_rows =
+            crate::pages::runtime_rows(state.page, readiness, draft.as_deref(), access.as_deref());
         if matches!(state.focus, SettingsFocus::Edit { .. }) {
             if let (Some(draft), Some(snapshot), Some(deep_link)) = (
                 draft.as_deref_mut(),
@@ -586,7 +623,12 @@ fn pointer_input(
         }
         state.focus = SettingsFocus::Tabs;
         while state.page != tab.0 {
-            let current_rows = crate::pages::rows(state.page, readiness);
+            let current_rows = crate::pages::runtime_rows(
+                state.page,
+                readiness,
+                draft.as_deref(),
+                access.as_deref(),
+            );
             reduce_navigation(
                 &mut state,
                 &current_rows,
@@ -600,7 +642,28 @@ fn pointer_input(
             continue;
         }
         pressed = true;
-        let current_rows = crate::pages::rows(state.page, readiness);
+        let current_rows =
+            crate::pages::runtime_rows(state.page, readiness, draft.as_deref(), access.as_deref());
+        if let Some(binding_row) = current_rows
+            .get(row.0)
+            .filter(|candidate| candidate.availability == RowAvailability::Enabled)
+        {
+            if let Some(target) = crate::rows::binding_target(binding_row) {
+                if let Some(captures) = captures.as_mut() {
+                    captures.write(crate::capture::BeginBindingCapture {
+                        target,
+                        row: binding_row.id,
+                    });
+                }
+            }
+            if matches!(binding_row.source, crate::model::SettingsRowSource::Action(action) if action.starts_with("controls.profile."))
+            {
+                if let Some(profile_actions) = profile_actions.as_mut() {
+                    profile_actions
+                        .write(crate::pages::controls::ActivateProfileRow(binding_row.id));
+                }
+            }
+        }
         if let (Some(draft), Some(snapshot), Some(deep_link)) = (
             draft.as_deref_mut(),
             snapshot.as_deref_mut(),
@@ -769,12 +832,15 @@ fn dirty_exit_pointer(
 fn sync_focus_markers(
     state: Res<SettingsState>,
     readiness: Option<Res<dtx_input::InputReadiness>>,
+    draft: Option<Res<crate::draft::SettingsDraft>>,
+    access: Option<Res<crate::session::SettingsAccess>>,
     mut tabs: Query<(&SettingsTabLabel, &mut Text), Without<SettingsRowLabel>>,
     mut rows: Query<(&SettingsRowLabel, &mut Text), Without<SettingsTabLabel>>,
 ) {
     let fallback = dtx_input::InputReadiness::default();
     let readiness = readiness.as_deref().unwrap_or(&fallback);
-    let page_rows = crate::pages::rows(state.page, readiness);
+    let page_rows =
+        crate::pages::runtime_rows(state.page, readiness, draft.as_deref(), access.as_deref());
     for (tab, mut text) in &mut tabs {
         let next = tab_text(tab.0, state.page, state.focus);
         if text.0 != next {
@@ -793,18 +859,27 @@ fn sync_focus_markers(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sync_page_content(
     mut commands: Commands,
     state: Res<SettingsState>,
     theme: Option<Res<ThemeResource>>,
     readiness: Option<Res<dtx_input::InputReadiness>>,
+    draft: Option<Res<crate::draft::SettingsDraft>>,
+    access: Option<Res<crate::session::SettingsAccess>>,
     mut content: Query<(Entity, &mut SettingsPageContent)>,
     mut descriptions: Query<&mut Text, With<SettingsDescription>>,
 ) {
     let theme = theme.as_deref().copied().unwrap_or_default().0;
     let readiness = readiness.as_deref().cloned().unwrap_or_default();
     for (entity, mut rendered) in &mut content {
-        if rendered.page == state.page && rendered.readiness == readiness {
+        let draft_changed = draft.as_ref().is_some_and(|draft| draft.is_changed());
+        let access_changed = access.as_ref().is_some_and(|access| access.is_changed());
+        if rendered.page == state.page
+            && rendered.readiness == readiness
+            && !draft_changed
+            && !access_changed
+        {
             continue;
         }
         rendered.page = state.page;
@@ -813,11 +888,18 @@ fn sync_page_content(
             .entity(entity)
             .despawn_children()
             .with_children(|parent| {
-                spawn_page_rows(parent, &theme, &state, &readiness);
+                spawn_page_rows(
+                    parent,
+                    &theme,
+                    &state,
+                    &readiness,
+                    draft.as_deref(),
+                    access.as_deref(),
+                );
             });
     }
     for mut text in &mut descriptions {
-        let next = description_text(&state, &readiness);
+        let next = description_text(&state, &readiness, draft.as_deref(), access.as_deref());
         if text.0 != next {
             text.0 = next;
         }
@@ -835,6 +917,24 @@ fn sync_prompt(
     for mut prompt in &mut prompts {
         if prompt.spec != spec {
             prompt.spec = spec.clone();
+        }
+    }
+}
+
+fn sync_prompt_draft_profiles(
+    profiles: Res<crate::model::SettingsDraftProfiles>,
+    mut overrides: Query<&mut PromptProfileOverride, With<SettingsPromptBar>>,
+) {
+    if !profiles.is_changed() {
+        return;
+    }
+    let next = dtx_input::ActiveInputProfiles {
+        keyboard: profiles.keyboard.clone(),
+        midi: profiles.midi.clone(),
+    };
+    for mut profile_override in &mut overrides {
+        if profile_override.0.keyboard != next.keyboard || profile_override.0.midi != next.midi {
+            profile_override.0 = next.clone();
         }
     }
 }
@@ -933,6 +1033,7 @@ pub(super) fn plugin(app: &mut App) {
                 sync_page_content,
                 sync_focus_markers,
                 sync_prompt,
+                sync_prompt_draft_profiles.after(crate::pages::controls::refresh_draft_profiles),
                 sync_category_layout,
                 sync_dirty_bar,
                 sync_dirty_exit_overlay,
@@ -1030,6 +1131,54 @@ mod tests {
             assert_eq!(items[0].binding, "Click");
             assert_eq!(items[0].text, expected);
         }
+    }
+
+    #[test]
+    fn draft_prompt_override_changes_labels_without_touching_committed_profiles() {
+        let mut committed = dtx_input::ActiveInputProfiles::default();
+        committed
+            .keyboard
+            .system
+            .insert(SystemVerb::Confirm, vec![dtx_input::KeyCode::KeyQ]);
+        let committed_snapshot = committed.clone();
+        let mut app = App::new();
+        app.insert_resource(committed)
+            .init_resource::<crate::model::SettingsDraftProfiles>()
+            .add_systems(Update, sync_prompt_draft_profiles)
+            .world_mut()
+            .spawn((
+                SettingsPromptBar,
+                PromptProfileOverride(dtx_input::ActiveInputProfiles::default()),
+            ));
+        app.world_mut()
+            .resource_mut::<crate::model::SettingsDraftProfiles>()
+            .keyboard
+            .system
+            .insert(SystemVerb::Confirm, vec![dtx_input::KeyCode::KeyW]);
+
+        app.update();
+
+        let profile_override = app
+            .world_mut()
+            .query_filtered::<&PromptProfileOverride, With<SettingsPromptBar>>()
+            .single(app.world())
+            .expect("Settings prompt override exists");
+        let rendered = render_prompt_items(
+            &PromptSpec::new(vec![PromptAction::new(
+                "Open",
+                [PromptTrigger::Verb(SystemVerb::Confirm)],
+            )]),
+            PromptDevice::Keyboard,
+            &profile_override.0,
+        );
+        assert_eq!(rendered[0].binding, "W");
+        assert_eq!(
+            app.world()
+                .resource::<dtx_input::ActiveInputProfiles>()
+                .keyboard
+                .system,
+            committed_snapshot.keyboard.system
+        );
     }
 
     #[test]

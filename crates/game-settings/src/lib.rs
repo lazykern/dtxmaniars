@@ -3,6 +3,7 @@
 use bevy::prelude::*;
 use game_shell::{despawn_stage, AppState};
 
+pub mod capture;
 pub mod draft;
 pub mod exit;
 pub mod model;
@@ -27,12 +28,15 @@ impl Plugin for GameSettingsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<state::SettingsState>()
             .init_resource::<model::SettingsDeepLink>()
+            .init_resource::<model::SettingsDraftProfiles>()
             .init_resource::<rows::SettingsEditSnapshot>()
             .init_resource::<session::SettingsStorage>()
             .init_resource::<persistence::SettingsSaveStatus>()
             .add_message::<persistence::ApplySettings>()
             .add_message::<rows::PreviewChanged>()
             .add_plugins(navigation::plugin)
+            .add_plugins(pages::controls::plugin)
+            .add_plugins(capture::plugin)
             .add_plugins(search::plugin)
             .add_plugins(exit::plugin)
             .add_plugins(ui::plugin)
@@ -40,6 +44,9 @@ impl Plugin for GameSettingsPlugin {
                 Update,
                 (
                     persistence::apply_settings_messages.after(exit::handle_exit_choices),
+                    pages::controls::refresh_draft_profiles
+                        .after(navigation::consume_settings_navigation)
+                        .after(persistence::apply_settings_messages),
                     rows::apply_preview_messages
                         .in_set(rows::SettingsPreviewApplySet)
                         .after(navigation::consume_settings_navigation)
@@ -57,6 +64,8 @@ impl Plugin for GameSettingsPlugin {
                 OnExit(AppState::Settings),
                 (
                     search::cleanup_search,
+                    capture::cleanup_capture,
+                    pages::controls::cleanup_profile_workflow,
                     exit::cleanup_exit,
                     navigation::clear_settings_contexts,
                     despawn_stage::<SettingsEntity>,
@@ -121,5 +130,12 @@ mod tests {
         app.update();
 
         assert!(app.world().get_entity(entity).is_err());
+        assert_eq!(
+            app.world_mut()
+                .query_filtered::<Entity, With<dtx_ui::widget::nav_legend::PromptProfileOverride>>()
+                .iter(app.world())
+                .count(),
+            0
+        );
     }
 }
