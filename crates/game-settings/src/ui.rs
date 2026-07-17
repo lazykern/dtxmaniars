@@ -101,6 +101,18 @@ struct SettingsPromptBar;
 #[derive(Component)]
 struct DirtyExitOverlay;
 
+#[derive(Component)]
+struct ProfileWorkflowOverlay;
+
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+struct ProfileWorkflowButton(crate::pages::controls::ProfileModalAction);
+
+#[derive(Component)]
+struct BindingCaptureOverlay;
+
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+struct BindingCaptureButton(crate::capture::CaptureModalAction);
+
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 struct DirtyExitButton(crate::exit::DirtyExitChoice);
 
@@ -270,6 +282,7 @@ pub(super) fn spawn_settings_shell(
     draft: Option<Res<crate::draft::SettingsDraft>>,
     access: Option<Res<crate::session::SettingsAccess>>,
     draft_profiles: Option<Res<crate::model::SettingsDraftProfiles>>,
+    runtime: crate::pages::PageRuntimeSignals,
     windows: Query<&Window, With<PrimaryWindow>>,
 ) {
     let theme = theme.as_deref().copied().unwrap_or_default().0;
@@ -329,6 +342,7 @@ pub(super) fn spawn_settings_shell(
                     &readiness,
                     draft.as_deref(),
                     access.as_deref(),
+                    runtime.view(),
                 );
             });
             root.spawn((
@@ -338,6 +352,7 @@ pub(super) fn spawn_settings_shell(
                     &readiness,
                     draft.as_deref(),
                     access.as_deref(),
+                    runtime.view(),
                 )),
                 Theme::font(16.0),
                 SemanticText(TypographyRole::Body),
@@ -475,8 +490,9 @@ fn spawn_page_rows(
     readiness: &dtx_input::InputReadiness,
     draft: Option<&crate::draft::SettingsDraft>,
     access: Option<&crate::session::SettingsAccess>,
+    runtime: crate::pages::PageRuntime<'_>,
 ) {
-    let rows = crate::pages::runtime_rows(state.page, readiness, draft, access);
+    let rows = crate::pages::runtime_rows(state.page, readiness, draft, access, runtime);
     if rows.is_empty() {
         content.spawn((
             Text::new(state.page.empty_message()),
@@ -555,8 +571,9 @@ fn description_text(
     readiness: &dtx_input::InputReadiness,
     draft: Option<&crate::draft::SettingsDraft>,
     access: Option<&crate::session::SettingsAccess>,
+    runtime: crate::pages::PageRuntime<'_>,
 ) -> String {
-    let rows = crate::pages::runtime_rows(state.page, readiness, draft, access);
+    let rows = crate::pages::runtime_rows(state.page, readiness, draft, access, runtime);
     let index = match state.focus {
         SettingsFocus::Rows { index } | SettingsFocus::Edit { index } => Some(index),
         SettingsFocus::Tabs => None,
@@ -582,6 +599,7 @@ fn pointer_input(
     mut captures: Option<MessageWriter<crate::capture::BeginBindingCapture>>,
     access: Option<Res<crate::session::SettingsAccess>>,
     mut profile_actions: Option<MessageWriter<crate::pages::controls::ActivateProfileRow>>,
+    runtime: crate::pages::PageRuntimeSignals,
 ) {
     if let Some(stack) = stack {
         if !matches!(
@@ -604,8 +622,13 @@ fn pointer_input(
             continue;
         }
         pressed = true;
-        let current_rows =
-            crate::pages::runtime_rows(state.page, readiness, draft.as_deref(), access.as_deref());
+        let current_rows = crate::pages::runtime_rows(
+            state.page,
+            readiness,
+            draft.as_deref(),
+            access.as_deref(),
+            runtime.view(),
+        );
         if matches!(state.focus, SettingsFocus::Edit { .. }) {
             if let (Some(draft), Some(snapshot), Some(deep_link)) = (
                 draft.as_deref_mut(),
@@ -628,6 +651,7 @@ fn pointer_input(
                 readiness,
                 draft.as_deref(),
                 access.as_deref(),
+                runtime.view(),
             );
             reduce_navigation(
                 &mut state,
@@ -642,8 +666,13 @@ fn pointer_input(
             continue;
         }
         pressed = true;
-        let current_rows =
-            crate::pages::runtime_rows(state.page, readiness, draft.as_deref(), access.as_deref());
+        let current_rows = crate::pages::runtime_rows(
+            state.page,
+            readiness,
+            draft.as_deref(),
+            access.as_deref(),
+            runtime.view(),
+        );
         if let Some(binding_row) = current_rows
             .get(row.0)
             .filter(|candidate| candidate.availability == RowAvailability::Enabled)
@@ -829,18 +858,298 @@ fn dirty_exit_pointer(
     }
 }
 
+fn overlay_panel(parent: &mut ChildSpawnerCommands, theme: &Theme) -> Entity {
+    parent
+        .spawn((
+            Node {
+                width: Val::Px(560.0),
+                max_width: Val::Percent(92.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(12.0),
+                padding: UiRect::all(Val::Px(24.0)),
+                ..default()
+            },
+            BackgroundColor(theme.panel_bg),
+        ))
+        .id()
+}
+
+fn modal_overlay_node() -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        left: Val::Px(0.0),
+        right: Val::Px(0.0),
+        top: Val::Px(0.0),
+        bottom: Val::Px(0.0),
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        ..default()
+    }
+}
+
+fn spawn_modal_button<A: Component + Copy>(
+    parent: &mut ChildSpawnerCommands,
+    action: A,
+    label: impl Into<String>,
+    theme: &Theme,
+) {
+    parent
+        .spawn((
+            Button,
+            action,
+            Node {
+                min_height: Val::Px(44.0),
+                padding: UiRect::all(Val::Px(10.0)),
+                ..default()
+            },
+            BackgroundColor(theme.stage_panel_bg),
+        ))
+        .with_child((
+            Text::new(label),
+            Theme::font(16.0),
+            SemanticText(TypographyRole::Label),
+            TextColor(theme.text_primary),
+        ));
+}
+
+fn sync_profile_workflow_overlay(
+    mut commands: Commands,
+    workflow: Res<crate::pages::controls::ProfileWorkflowState>,
+    roots: Query<Entity, With<SettingsRoot>>,
+    overlays: Query<Entity, With<ProfileWorkflowOverlay>>,
+    theme: Option<Res<ThemeResource>>,
+) {
+    if !workflow.is_changed() {
+        return;
+    }
+    for overlay in &overlays {
+        commands.entity(overlay).despawn();
+    }
+    let Some(mode) = workflow.mode else { return };
+    let Ok(root) = roots.single() else { return };
+    let theme = theme.as_deref().copied().unwrap_or_default().0;
+    commands.entity(root).with_children(|root| {
+        root.spawn((
+            ProfileWorkflowOverlay,
+            modal_overlay_node(),
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.76)),
+        ))
+        .with_children(|overlay| {
+            let panel = overlay_panel(overlay, &theme);
+            overlay.commands().entity(panel).with_children(|dialog| {
+                let (title, instructions) = match mode {
+                    crate::pages::controls::ProfileWorkflowMode::Select => (
+                        "Select keyboard profile",
+                        "Choose the profile used by the draft.",
+                    ),
+                    crate::pages::controls::ProfileWorkflowMode::Create => (
+                        "Create keyboard profile",
+                        "Type a unique profile name, then confirm.",
+                    ),
+                    crate::pages::controls::ProfileWorkflowMode::Rename => (
+                        "Rename keyboard profile",
+                        "Edit the profile name, then confirm.",
+                    ),
+                    crate::pages::controls::ProfileWorkflowMode::Delete => (
+                        "Delete keyboard profile",
+                        "This removes only the active user profile.",
+                    ),
+                };
+                dialog.spawn((
+                    Text::new(title),
+                    Theme::font(24.0),
+                    SemanticText(TypographyRole::Title),
+                    TextColor(theme.text_primary),
+                ));
+                dialog.spawn((
+                    Text::new(instructions),
+                    Theme::font(16.0),
+                    SemanticText(TypographyRole::Body),
+                    TextColor(theme.text_secondary),
+                ));
+                match mode {
+                    crate::pages::controls::ProfileWorkflowMode::Select => {
+                        for (index, name) in workflow.choices.iter().enumerate() {
+                            let marker = if index == workflow.selected {
+                                format!("{} ", StateMarker::Focus.label())
+                            } else {
+                                String::new()
+                            };
+                            spawn_modal_button(
+                                dialog,
+                                ProfileWorkflowButton(
+                                    crate::pages::controls::ProfileModalAction::Choose(index),
+                                ),
+                                format!("{marker}{name}"),
+                                &theme,
+                            );
+                        }
+                    }
+                    crate::pages::controls::ProfileWorkflowMode::Create
+                    | crate::pages::controls::ProfileWorkflowMode::Rename => {
+                        dialog.spawn((
+                            Text::new(format!("Name: {}", workflow.input)),
+                            Theme::font(18.0),
+                            SemanticText(TypographyRole::Label),
+                            TextColor(theme.text_primary),
+                        ));
+                    }
+                    crate::pages::controls::ProfileWorkflowMode::Delete => {
+                        dialog.spawn((
+                            Text::new(format!(
+                                "Delete {}? Safe default: {}",
+                                workflow.active_name, workflow.fallback_name
+                            )),
+                            Theme::font(18.0),
+                            SemanticText(TypographyRole::Body),
+                            TextColor(theme.text_primary),
+                        ));
+                    }
+                }
+                if let Some(error) = &workflow.error {
+                    dialog.spawn((
+                        Text::new(error.clone()),
+                        Theme::font(15.0),
+                        SemanticText(TypographyRole::Hint),
+                        TextColor(theme.judgment_miss),
+                    ));
+                }
+                if mode != crate::pages::controls::ProfileWorkflowMode::Select {
+                    spawn_modal_button(
+                        dialog,
+                        ProfileWorkflowButton(crate::pages::controls::ProfileModalAction::Confirm),
+                        "Confirm",
+                        &theme,
+                    );
+                }
+                spawn_modal_button(
+                    dialog,
+                    ProfileWorkflowButton(crate::pages::controls::ProfileModalAction::Cancel),
+                    "Cancel",
+                    &theme,
+                );
+            });
+        });
+    });
+}
+
+fn profile_workflow_pointer(
+    buttons: Query<(&Interaction, &ProfileWorkflowButton), Changed<Interaction>>,
+    workflow: Res<crate::pages::controls::ProfileWorkflowState>,
+    stack: Res<game_shell::NavContextStack>,
+    mut actions: MessageWriter<crate::pages::controls::ProfileModalAction>,
+    mut mouse: MessageWriter<MouseIntent>,
+) {
+    if !workflow.is_open() || stack.top() != Some(game_shell::NavContext::ModalDialog) {
+        return;
+    }
+    if let Some(action) = buttons.iter().find_map(|(interaction, action)| {
+        (*interaction == Interaction::Pressed).then_some(action.0)
+    }) {
+        actions.write(action);
+        mouse.write(MouseIntent);
+    }
+}
+
+fn sync_binding_capture_overlay(
+    mut commands: Commands,
+    capture: Res<crate::capture::BindingCaptureState>,
+    roots: Query<Entity, With<SettingsRoot>>,
+    overlays: Query<Entity, With<BindingCaptureOverlay>>,
+    theme: Option<Res<ThemeResource>>,
+) {
+    if !capture.is_changed() {
+        return;
+    }
+    for overlay in &overlays {
+        commands.entity(overlay).despawn();
+    }
+    let Some(target) = capture.target else { return };
+    let Ok(root) = roots.single() else { return };
+    let theme = theme.as_deref().copied().unwrap_or_default().0;
+    commands.entity(root).with_children(|root| {
+        root.spawn((BindingCaptureOverlay, modal_overlay_node(), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.76))))
+            .with_children(|overlay| {
+                let panel = overlay_panel(overlay, &theme);
+                overlay.commands().entity(panel).with_children(|dialog| {
+                    let device = if matches!(target, crate::rows::BindingTarget::KeyboardLane(_) | crate::rows::BindingTarget::KeyboardSystem(_)) { "keyboard key" } else { "MIDI note" };
+                    let target_label = match target {
+                        crate::rows::BindingTarget::KeyboardLane(lane) => format!("{} keyboard binding", crate::pages::controls::lane_label(lane)),
+                        crate::rows::BindingTarget::KeyboardSystem(verb) => format!("{} keyboard shortcut", verb.label()),
+                        crate::rows::BindingTarget::MidiLane(lane) => format!("{} MIDI binding", crate::pages::controls::lane_label(lane)),
+                        crate::rows::BindingTarget::MidiSystem(verb) => format!("{} MIDI shortcut", verb.label()),
+                    };
+                    dialog.spawn((Text::new("Binding capture"), Theme::font(24.0), SemanticText(TypographyRole::Title), TextColor(theme.text_primary)));
+                    dialog.spawn((Text::new(format!("Target: {target_label}\nPress a {device}. Escape cancels; Delete clears only this binding.")), Theme::font(16.0), SemanticText(TypographyRole::Body), TextColor(theme.text_secondary)));
+                    if let Some(candidate) = capture.candidate {
+                        dialog.spawn((Text::new(format!("Pending candidate: {}", crate::capture::capture_candidate_label(candidate))), Theme::font(17.0), SemanticText(TypographyRole::Label), TextColor(theme.text_primary)));
+                        if capture.confirmation_required() {
+                            spawn_modal_button(dialog, BindingCaptureButton(crate::capture::CaptureModalAction::Confirm), "Confirm replacement", &theme);
+                        }
+                    }
+                    if let Some(error) = &capture.error {
+                        dialog.spawn((Text::new(error.clone()), Theme::font(15.0), SemanticText(TypographyRole::Hint), TextColor(theme.judgment_miss)));
+                    }
+                    spawn_modal_button(dialog, BindingCaptureButton(crate::capture::CaptureModalAction::Clear), "Clear binding", &theme);
+                    spawn_modal_button(dialog, BindingCaptureButton(crate::capture::CaptureModalAction::Cancel), "Cancel", &theme);
+                });
+            });
+    });
+}
+
+fn binding_capture_pointer(
+    buttons: Query<(&Interaction, &BindingCaptureButton), Changed<Interaction>>,
+    capture: Res<crate::capture::BindingCaptureState>,
+    stack: Res<game_shell::NavContextStack>,
+    mut actions: MessageWriter<crate::capture::CaptureModalAction>,
+    mut mouse: MessageWriter<MouseIntent>,
+) {
+    if !capture.is_open() || stack.top() != Some(game_shell::NavContext::BindingCapture) {
+        return;
+    }
+    if let Some(action) = buttons.iter().find_map(|(interaction, action)| {
+        (*interaction == Interaction::Pressed).then_some(action.0)
+    }) {
+        actions.write(action);
+        mouse.write(MouseIntent);
+    }
+}
+
+fn suppress_underlay_prompt_during_input_workflow(
+    workflow: Res<crate::pages::controls::ProfileWorkflowState>,
+    capture: Res<crate::capture::BindingCaptureState>,
+    mut prompts: Query<&mut Node, With<SettingsPromptBar>>,
+) {
+    let display = if workflow.is_open() || capture.is_open() {
+        Display::None
+    } else {
+        Display::Flex
+    };
+    for mut node in &mut prompts {
+        if node.display != display {
+            node.display = display;
+        }
+    }
+}
+
 fn sync_focus_markers(
     state: Res<SettingsState>,
     readiness: Option<Res<dtx_input::InputReadiness>>,
     draft: Option<Res<crate::draft::SettingsDraft>>,
     access: Option<Res<crate::session::SettingsAccess>>,
+    runtime: crate::pages::PageRuntimeSignals,
     mut tabs: Query<(&SettingsTabLabel, &mut Text), Without<SettingsRowLabel>>,
     mut rows: Query<(&SettingsRowLabel, &mut Text), Without<SettingsTabLabel>>,
 ) {
     let fallback = dtx_input::InputReadiness::default();
     let readiness = readiness.as_deref().unwrap_or(&fallback);
-    let page_rows =
-        crate::pages::runtime_rows(state.page, readiness, draft.as_deref(), access.as_deref());
+    let page_rows = crate::pages::runtime_rows(
+        state.page,
+        readiness,
+        draft.as_deref(),
+        access.as_deref(),
+        runtime.view(),
+    );
     for (tab, mut text) in &mut tabs {
         let next = tab_text(tab.0, state.page, state.focus);
         if text.0 != next {
@@ -867,6 +1176,7 @@ fn sync_page_content(
     readiness: Option<Res<dtx_input::InputReadiness>>,
     draft: Option<Res<crate::draft::SettingsDraft>>,
     access: Option<Res<crate::session::SettingsAccess>>,
+    runtime: crate::pages::PageRuntimeSignals,
     mut content: Query<(Entity, &mut SettingsPageContent)>,
     mut descriptions: Query<&mut Text, With<SettingsDescription>>,
 ) {
@@ -879,6 +1189,7 @@ fn sync_page_content(
             && rendered.readiness == readiness
             && !draft_changed
             && !access_changed
+            && !runtime.is_changed()
         {
             continue;
         }
@@ -895,11 +1206,18 @@ fn sync_page_content(
                     &readiness,
                     draft.as_deref(),
                     access.as_deref(),
+                    runtime.view(),
                 );
             });
     }
     for mut text in &mut descriptions {
-        let next = description_text(&state, &readiness, draft.as_deref(), access.as_deref());
+        let next = description_text(
+            &state,
+            &readiness,
+            draft.as_deref(),
+            access.as_deref(),
+            runtime.view(),
+        );
         if text.0 != next {
             text.0 = next;
         }
@@ -1023,7 +1341,12 @@ pub(super) fn plugin(app: &mut App) {
     app.add_message::<MouseIntent>()
         .add_systems(
             Update,
-            (dirty_exit_pointer, pointer_input)
+            (
+                dirty_exit_pointer,
+                profile_workflow_pointer,
+                binding_capture_pointer,
+                pointer_input,
+            )
                 .before(NavRouterSet)
                 .run_if(in_state(game_shell::AppState::Settings)),
         )
@@ -1038,11 +1361,19 @@ pub(super) fn plugin(app: &mut App) {
                 sync_dirty_bar,
                 sync_dirty_exit_overlay,
                 sync_dirty_exit_focus,
+                sync_profile_workflow_overlay,
+                sync_binding_capture_overlay,
             )
                 .chain()
                 .after(crate::navigation::consume_settings_navigation)
                 .after(crate::persistence::apply_settings_messages)
                 .before(PromptBarUpdateSet)
+                .run_if(in_state(game_shell::AppState::Settings)),
+        )
+        .add_systems(
+            Update,
+            suppress_underlay_prompt_during_input_workflow
+                .after(PromptBarUpdateSet)
                 .run_if(in_state(game_shell::AppState::Settings)),
         )
         .add_systems(
@@ -1620,6 +1951,263 @@ mod tests {
                 .count(),
             3
         );
+    }
+
+    #[test]
+    fn profile_overlay_shows_details_and_pointer_choose_cancel_are_pressed_only() {
+        use crate::pages::controls::{
+            ProfileModalAction, ProfileWorkflowMode, ProfileWorkflowState,
+        };
+
+        let mut stack = game_shell::NavContextStack::default();
+        stack.push(game_shell::NavContext::ModalDialog);
+        let mut workflow = ProfileWorkflowState::default();
+        workflow.mode = Some(ProfileWorkflowMode::Create);
+        workflow.input = "Default".into();
+        workflow.error = Some("profile name already exists".into());
+        let mut app = App::new();
+        app.insert_resource(workflow)
+            .init_resource::<crate::capture::BindingCaptureState>()
+            .insert_resource(stack)
+            .add_message::<ProfileModalAction>()
+            .add_message::<MouseIntent>()
+            .add_systems(
+                Update,
+                (
+                    profile_workflow_pointer,
+                    sync_profile_workflow_overlay,
+                    suppress_underlay_prompt_during_input_workflow,
+                )
+                    .chain(),
+            );
+        app.world_mut().spawn(SettingsRoot);
+        let prompt = app
+            .world_mut()
+            .spawn((SettingsPromptBar, Node::default()))
+            .id();
+
+        app.update();
+        let visible_text = app
+            .world_mut()
+            .query::<&Text>()
+            .iter(app.world())
+            .map(|text| text.0.clone())
+            .collect::<Vec<_>>();
+        assert!(visible_text
+            .iter()
+            .any(|text| text == "Create keyboard profile"));
+        assert!(visible_text.iter().any(|text| text == "Name: Default"));
+        assert!(visible_text
+            .iter()
+            .any(|text| text == "profile name already exists"));
+        assert_eq!(
+            app.world().get::<Node>(prompt).map(|node| node.display),
+            Some(Display::None)
+        );
+
+        {
+            let mut workflow = app.world_mut().resource_mut::<ProfileWorkflowState>();
+            *workflow = ProfileWorkflowState::default();
+            workflow.mode = Some(ProfileWorkflowMode::Select);
+            workflow.choices = vec!["Default".into(), "Studio".into()];
+            workflow.selected = 1;
+        }
+        app.update();
+        app.update();
+        let buttons = app
+            .world_mut()
+            .query::<(Entity, &ProfileWorkflowButton)>()
+            .iter(app.world())
+            .map(|(entity, action)| (entity, action.0))
+            .collect::<Vec<_>>();
+        let choose = buttons
+            .iter()
+            .find_map(|(entity, action)| {
+                (*action == ProfileModalAction::Choose(1)).then_some(*entity)
+            })
+            .expect("Studio choice is visible");
+        let cancel = buttons
+            .iter()
+            .find_map(|(entity, action)| (*action == ProfileModalAction::Cancel).then_some(*entity))
+            .expect("Cancel is visible");
+
+        app.world_mut()
+            .entity_mut(choose)
+            .insert(Interaction::Hovered);
+        app.update();
+        assert_eq!(
+            app.world_mut()
+                .resource_mut::<Messages<ProfileModalAction>>()
+                .drain()
+                .count(),
+            0
+        );
+        assert_eq!(
+            app.world_mut()
+                .resource_mut::<Messages<MouseIntent>>()
+                .drain()
+                .count(),
+            0
+        );
+
+        app.world_mut()
+            .entity_mut(choose)
+            .insert(Interaction::Pressed);
+        app.update();
+        assert_eq!(
+            app.world_mut()
+                .resource_mut::<Messages<ProfileModalAction>>()
+                .drain()
+                .collect::<Vec<_>>(),
+            vec![ProfileModalAction::Choose(1)]
+        );
+        assert_eq!(
+            app.world_mut()
+                .resource_mut::<Messages<MouseIntent>>()
+                .drain()
+                .count(),
+            1
+        );
+
+        app.world_mut()
+            .entity_mut(cancel)
+            .insert(Interaction::Pressed);
+        app.update();
+        assert_eq!(
+            app.world_mut()
+                .resource_mut::<Messages<ProfileModalAction>>()
+                .drain()
+                .collect::<Vec<_>>(),
+            vec![ProfileModalAction::Cancel]
+        );
+    }
+
+    #[test]
+    fn capture_overlay_shows_pending_conflict_and_every_pointer_action_is_pressed_only() {
+        use crate::{
+            capture::{BindingCaptureState, CaptureCandidate, CaptureModalAction},
+            rows::BindingTarget,
+        };
+
+        let mut stack = game_shell::NavContextStack::default();
+        stack.push(game_shell::NavContext::BindingCapture);
+        let mut capture = BindingCaptureState::default();
+        capture.target = Some(BindingTarget::KeyboardLane(dtx_core::EChannel::Snare));
+        capture.candidate = Some(CaptureCandidate::Key(dtx_input::KeyCode::KeyQ));
+        capture.confirmation_required = true;
+        capture.error = Some("Pause replacement requires confirmation".into());
+        let mut app = App::new();
+        app.insert_resource(capture)
+            .init_resource::<crate::pages::controls::ProfileWorkflowState>()
+            .insert_resource(stack)
+            .add_message::<CaptureModalAction>()
+            .add_message::<MouseIntent>()
+            .add_systems(
+                Update,
+                (
+                    binding_capture_pointer,
+                    sync_binding_capture_overlay,
+                    suppress_underlay_prompt_during_input_workflow,
+                )
+                    .chain(),
+            );
+        app.world_mut().spawn(SettingsRoot);
+        let prompt = app
+            .world_mut()
+            .spawn((SettingsPromptBar, Node::default()))
+            .id();
+
+        app.update();
+        app.update();
+        let visible_text = app
+            .world_mut()
+            .query::<&Text>()
+            .iter(app.world())
+            .map(|text| text.0.clone())
+            .collect::<Vec<_>>();
+        for expected in [
+            "Binding capture",
+            "Pending candidate: Key Q",
+            "Pause replacement requires confirmation",
+            "Confirm replacement",
+            "Clear binding",
+            "Cancel",
+        ] {
+            assert!(
+                visible_text.iter().any(|text| text == expected),
+                "missing {expected}"
+            );
+        }
+        assert_eq!(
+            app.world().get::<Node>(prompt).map(|node| node.display),
+            Some(Display::None)
+        );
+
+        let buttons = app
+            .world_mut()
+            .query::<(Entity, &BindingCaptureButton)>()
+            .iter(app.world())
+            .map(|(entity, action)| (entity, action.0))
+            .collect::<Vec<_>>();
+        for action in [
+            CaptureModalAction::Confirm,
+            CaptureModalAction::Clear,
+            CaptureModalAction::Cancel,
+        ] {
+            let entity = buttons
+                .iter()
+                .find_map(|(entity, candidate)| (*candidate == action).then_some(*entity))
+                .expect("capture action is visible");
+            app.world_mut()
+                .entity_mut(entity)
+                .insert(Interaction::Hovered);
+            app.update();
+            assert_eq!(
+                app.world_mut()
+                    .resource_mut::<Messages<CaptureModalAction>>()
+                    .drain()
+                    .count(),
+                0
+            );
+            app.world_mut()
+                .entity_mut(entity)
+                .insert(Interaction::Pressed);
+            app.update();
+            assert_eq!(
+                app.world_mut()
+                    .resource_mut::<Messages<CaptureModalAction>>()
+                    .drain()
+                    .collect::<Vec<_>>(),
+                vec![action]
+            );
+            assert_eq!(
+                app.world_mut()
+                    .resource_mut::<Messages<MouseIntent>>()
+                    .drain()
+                    .count(),
+                1
+            );
+            app.world_mut().entity_mut(entity).insert(Interaction::None);
+            app.update();
+        }
+
+        {
+            let mut capture = app.world_mut().resource_mut::<BindingCaptureState>();
+            capture.confirmation_required = false;
+            capture.error = Some("Snare already owns this source".into());
+        }
+        app.update();
+        app.update();
+        assert!(app
+            .world_mut()
+            .query::<&BindingCaptureButton>()
+            .iter(app.world())
+            .all(|button| button.0 != CaptureModalAction::Confirm));
+        assert!(app
+            .world_mut()
+            .query::<&Text>()
+            .iter(app.world())
+            .any(|text| text.0 == "Snare already owns this source"));
     }
 
     #[test]
