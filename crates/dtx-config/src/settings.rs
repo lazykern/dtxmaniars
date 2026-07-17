@@ -137,6 +137,13 @@ pub struct SettingDescriptor {
     pub reset: fn(&mut Config, &Config),
 }
 
+/// A persisted numeric value that does not satisfy its descriptor limits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigValidationError {
+    pub id: SettingId,
+    pub message: String,
+}
+
 const fn toggle_kind() -> SettingKind {
     SettingKind::Toggle
 }
@@ -498,8 +505,12 @@ pub static SETTING_DESCRIPTORS: [SettingDescriptor; 35] = [
                 .clamp(PLAY_SPEED_MIN as i32, PLAY_SPEED_MAX as i32)
                 as u8
         },
-        raw: noop_raw,
-        set_raw: noop_set,
+        raw: |c| c.gameplay.play_speed as f32,
+        set_raw: |c, v| {
+            c.gameplay.play_speed =
+                v.round()
+                    .clamp(PLAY_SPEED_MIN as f32, PLAY_SPEED_MAX as f32) as u8
+        },
         reset: |c, d| c.gameplay.play_speed = d.gameplay.play_speed,
     },
     SettingDescriptor {
@@ -830,8 +841,8 @@ pub static SETTING_DESCRIPTORS: [SettingDescriptor; 35] = [
         adjust: |c, d| {
             c.drums.polyphonic_sounds = (c.drums.polyphonic_sounds as i32 + d).clamp(1, 8) as u8
         },
-        raw: noop_raw,
-        set_raw: noop_set,
+        raw: |c| c.drums.polyphonic_sounds as f32,
+        set_raw: |c, v| c.drums.polyphonic_sounds = v.round().clamp(1.0, 8.0) as u8,
         reset: |c, d| c.drums.polyphonic_sounds = d.drums.polyphonic_sounds,
     },
 ];
@@ -841,11 +852,56 @@ pub const fn descriptor(id: SettingId) -> &'static SettingDescriptor {
     &SETTING_DESCRIPTORS[id as usize]
 }
 
+/// Validate persisted numeric settings without mutating or writing them.
+pub fn validate_config(config: &Config) -> Result<(), Vec<ConfigValidationError>> {
+    let errors = SETTING_DESCRIPTORS
+        .iter()
+        .filter_map(|descriptor| {
+            let (min, max) = match descriptor.kind {
+                SettingKind::Stepper { min, max, .. } | SettingKind::Slider { min, max, .. } => {
+                    (min, max)
+                }
+                SettingKind::Toggle | SettingKind::Choice { .. } => return None,
+            };
+            let value = (descriptor.raw)(config);
+            (!value.is_finite() || value < min || value > max).then(|| ConfigValidationError {
+                id: descriptor.id,
+                message: format!(
+                    "{} must be finite and within {min}..={max}; got {value}",
+                    descriptor.label
+                ),
+            })
+        })
+        .collect::<Vec<_>>();
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+
+    #[test]
+    fn validation_rejects_non_finite_and_out_of_range_numeric_values() {
+        let mut config = Config::default();
+        config.gameplay.scroll_speed = f32::NAN;
+        config.audio.master_volume = 1.5;
+
+        let errors = validate_config(&config).expect_err("invalid numeric settings must fail");
+
+        assert!(errors
+            .iter()
+            .any(|error| error.id == SettingId::ScrollSpeed));
+        assert!(errors
+            .iter()
+            .any(|error| error.id == SettingId::MasterVolume));
+    }
 
     #[test]
     fn ids_and_keys_are_unique_and_stable() {

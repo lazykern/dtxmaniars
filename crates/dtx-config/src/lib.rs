@@ -18,6 +18,7 @@
 
 use std::path::{Path, PathBuf};
 
+use dtx_persistence::replace_bytes;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -380,6 +381,9 @@ pub enum ConfigError {
     /// TOML serialize failure.
     #[error("serialize: {0}")]
     Serialize(#[from] toml::ser::Error),
+    /// Atomic replacement failure.
+    #[error("atomic replace: {0}")]
+    Atomic(String),
 }
 
 /// Default config path: `$XDG_CONFIG_HOME/dtxmaniars/config.toml` or
@@ -459,19 +463,37 @@ pub fn load_with_report(path: &Path) -> ConfigLoadReport {
 
 /// Save config to `path`. Creates parent dirs.
 pub fn save(path: &Path, cfg: &Config) -> Result<(), ConfigError> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     let mut canonical = cfg.clone();
     canonical.normalize_legacy();
     let s = toml::to_string_pretty(&canonical)?;
-    std::fs::write(path, s)?;
+    replace_bytes(path, s.as_bytes()).map_err(|error| ConfigError::Atomic(error.to_string()))?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_atomically_replaces_an_existing_config() {
+        let root = std::env::temp_dir()
+            .join("dtx-config-atomic-save-tests")
+            .join(std::process::id().to_string());
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("fixture directory creates");
+        let path = root.join("config.toml");
+        std::fs::write(&path, "old incomplete contents").expect("old file writes");
+        let mut config = Config::default();
+        config.audio.master_volume = 0.25;
+
+        save(&path, &config).expect("atomic replacement succeeds");
+
+        assert_eq!(load(&path).audio.master_volume, 0.25);
+        assert!(!std::fs::read_to_string(&path)
+            .expect("replacement reads")
+            .contains("old incomplete contents"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn old_config_defaults_to_current_accessibility_behavior() {

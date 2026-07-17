@@ -55,6 +55,26 @@ pub enum RegistryIoError {
     Invalid { path: PathBuf, reason: String },
 }
 
+/// A live-system binding that collides with a gameplay lane source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindingProfileError {
+    pub profile: String,
+    pub source: BindSource,
+    pub lane: EChannel,
+}
+
+impl std::fmt::Display for BindingProfileError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "profile {:?}: {:?} also owns lane {:?}",
+            self.profile, self.source, self.lane
+        )
+    }
+}
+
+impl std::error::Error for BindingProfileError {}
+
 #[derive(Debug)]
 pub enum CheckedLoad<T> {
     Missing,
@@ -545,6 +565,95 @@ fn validate_registry<T>(
     Ok(())
 }
 
+/// Validate keyboard registry structure without writing it.
+pub fn validate_keyboard_registry(
+    path: &Path,
+    value: &ProfileRegistry<KeyboardProfile>,
+) -> Result<(), RegistryIoError> {
+    validate_registry(path, value, &keyboard_builtins()).map_err(|error| RegistryIoError::Invalid {
+        path: path.to_path_buf(),
+        reason: error.to_string(),
+    })
+}
+
+/// Validate MIDI registry structure without writing it.
+pub fn validate_midi_registry(
+    path: &Path,
+    value: &ProfileRegistry<MidiProfile>,
+) -> Result<(), RegistryIoError> {
+    validate_registry(path, value, &midi_builtins()).map_err(|error| RegistryIoError::Invalid {
+        path: path.to_path_buf(),
+        reason: error.to_string(),
+    })
+}
+
+fn validate_profile_sources<T: Copy + PartialEq + Into<BindSource>>(
+    name: &str,
+    lanes: &HashMap<EChannel, Vec<T>>,
+    system: &HashMap<SystemVerb, Vec<T>>,
+) -> Result<(), BindingProfileError> {
+    for verb in SYSTEM_VERBS {
+        if verb.allows_lane_sharing() {
+            continue;
+        }
+        for source in system.get(&verb).into_iter().flatten().copied() {
+            for lane in BINDABLE_CHANNELS {
+                if lanes
+                    .get(&lane)
+                    .is_some_and(|sources| sources.contains(&source))
+                {
+                    return Err(BindingProfileError {
+                        profile: name.to_owned(),
+                        source: source.into(),
+                        lane,
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+impl From<KeyCode> for BindSource {
+    fn from(value: KeyCode) -> Self {
+        Self::Key(value)
+    }
+}
+
+impl From<u8> for BindSource {
+    fn from(note: u8) -> Self {
+        Self::Midi { note }
+    }
+}
+
+/// Validate live-system collision policy for every keyboard user profile and
+/// the selected built-in, without writing.
+pub fn validate_keyboard_bindings(
+    value: &ProfileRegistry<KeyboardProfile>,
+) -> Result<(), BindingProfileError> {
+    for (name, profile) in &value.profiles {
+        validate_profile_sources(name, &profile.map, &profile.system)?;
+    }
+    if let Some(profile) = keyboard_builtins().get(&value.active) {
+        validate_profile_sources(&value.active, &profile.map, &profile.system)?;
+    }
+    Ok(())
+}
+
+/// Validate live-system collision policy for every MIDI user profile and the
+/// selected built-in, without writing.
+pub fn validate_midi_bindings(
+    value: &ProfileRegistry<MidiProfile>,
+) -> Result<(), BindingProfileError> {
+    for (name, profile) in &value.profiles {
+        validate_profile_sources(name, &profile.map, &profile.system)?;
+    }
+    if let Some(profile) = midi_builtins().get(&value.active) {
+        validate_profile_sources(&value.active, &profile.map, &profile.system)?;
+    }
+    Ok(())
+}
+
 fn read_registry<T>(path: &Path, builtins: &BTreeMap<String, T>) -> CheckedLoad<ProfileRegistry<T>>
 where
     T: for<'de> Deserialize<'de> + Default,
@@ -735,6 +844,10 @@ pub fn save_keyboard_registry(
     path: &Path,
     registry: &ProfileRegistry<KeyboardProfile>,
 ) -> Result<(), RegistryIoError> {
+    validate_keyboard_bindings(registry).map_err(|error| RegistryIoError::Invalid {
+        path: path.to_path_buf(),
+        reason: error.to_string(),
+    })?;
     write_registry(path, registry, &keyboard_builtins())
 }
 
@@ -742,6 +855,10 @@ pub fn save_midi_registry(
     path: &Path,
     registry: &ProfileRegistry<MidiProfile>,
 ) -> Result<(), RegistryIoError> {
+    validate_midi_bindings(registry).map_err(|error| RegistryIoError::Invalid {
+        path: path.to_path_buf(),
+        reason: error.to_string(),
+    })?;
     write_registry(path, registry, &midi_builtins())
 }
 
@@ -810,6 +927,55 @@ mod tests {
     use dtx_persistence::validate_profile_name;
 
     use super::*;
+
+    #[test]
+    fn non_writing_keyboard_validation_rejects_live_system_lane_collision() {
+        let root = migration_dir("validate-keyboard-collision");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("fixture directory creates");
+        let path = root.join("keyboard-profiles.toml");
+        std::fs::write(&path, "persisted contents").expect("existing file writes");
+        let mut registry = keyboard_registry();
+        registry.active = "Studio".into();
+        let mut profile = KeyboardProfile::default();
+        profile.add_key(EChannel::Snare, KeyCode::KeyQ);
+        profile.add_system_key(SystemVerb::Pause, KeyCode::KeyQ);
+        registry.profiles.insert("Studio".into(), profile);
+
+        let error = validate_keyboard_bindings(&registry).expect_err("collision must fail");
+
+        assert_eq!(error.profile, "Studio");
+        assert_eq!(error.source, BindSource::Key(KeyCode::KeyQ));
+        assert_eq!(error.lane, EChannel::Snare);
+        assert!(matches!(
+            save_keyboard_registry(&path, &registry),
+            Err(RegistryIoError::Invalid { .. })
+        ));
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("existing file reads"),
+            "persisted contents"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn menu_lane_sharing_and_valid_registry_validate_without_writing() {
+        let root = migration_dir("validate-keyboard-menu-sharing");
+        let path = root.join("keyboard-profiles.toml");
+        let mut registry = keyboard_registry();
+        registry.active = "Studio".into();
+        let mut profile = KeyboardProfile::default();
+        profile.add_key(EChannel::Snare, KeyCode::KeyQ);
+        profile.add_system_key(SystemVerb::Confirm, KeyCode::KeyQ);
+        registry.profiles.insert("Studio".into(), profile);
+
+        assert_eq!(
+            validate_keyboard_registry(&path, &registry).map_err(|e| e.to_string()),
+            Ok(())
+        );
+        assert_eq!(validate_keyboard_bindings(&registry), Ok(()));
+        assert!(!path.exists());
+    }
 
     fn user_name(raw: &str) -> dtx_persistence::ProfileName {
         validate_profile_name(raw, [KEYBOARD_DEFAULT_NAME, MIDI_DEFAULT_NAME], [], None)

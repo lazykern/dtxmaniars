@@ -3,9 +3,11 @@
 use bevy::prelude::*;
 use game_shell::{despawn_stage, AppState};
 
+pub mod draft;
 pub mod model;
 pub mod navigation;
 pub mod pages;
+pub mod session;
 pub mod state;
 pub mod ui;
 
@@ -21,6 +23,7 @@ impl Plugin for GameSettingsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<state::SettingsState>()
             .init_resource::<model::SettingsDeepLink>()
+            .init_resource::<session::SettingsStorage>()
             .add_plugins(navigation::plugin)
             .add_plugins(ui::plugin)
             .add_systems(
