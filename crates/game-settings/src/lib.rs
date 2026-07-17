@@ -6,6 +6,7 @@ use game_shell::{despawn_stage, AppState};
 pub mod capture;
 pub mod draft;
 pub mod exit;
+pub mod kit;
 pub mod model;
 pub mod navigation;
 pub mod pages;
@@ -37,6 +38,7 @@ impl Plugin for GameSettingsPlugin {
             .add_message::<rows::PreviewChanged>()
             .add_plugins(navigation::plugin)
             .add_plugins(pages::controls::plugin)
+            .add_plugins(kit::plugin)
             .add_plugins(capture::plugin)
             .add_plugins(search::plugin)
             .add_plugins(exit::plugin)
@@ -67,6 +69,7 @@ impl Plugin for GameSettingsPlugin {
                     search::cleanup_search,
                     capture::cleanup_capture,
                     pages::controls::cleanup_profile_workflow,
+                    kit::cleanup_kit,
                     exit::cleanup_exit,
                     navigation::clear_settings_contexts,
                     despawn_stage::<SettingsEntity>,

@@ -241,6 +241,7 @@ pub fn consume_settings_navigation(
     mut deep_link: ResMut<crate::model::SettingsDeepLink>,
     mut captures: MessageWriter<crate::capture::BeginBindingCapture>,
     mut profile_actions: MessageWriter<crate::pages::controls::ActivateProfileRow>,
+    mut kit_actions: MessageWriter<crate::kit::ActivateKitRow>,
 ) {
     let fallback = dtx_input::InputReadiness::default();
     let readiness = readiness.as_deref().unwrap_or(&fallback);
@@ -273,6 +274,10 @@ pub fn consume_settings_navigation(
         };
         if let SettingsNavEffect::Invoke(row_id) = effect {
             if let Some(row) = rows.iter().find(|row| row.id == row_id) {
+                if row.id.0.starts_with("kit.throne.") {
+                    kit_actions.write(crate::kit::ActivateKitRow(row_id));
+                    continue;
+                }
                 if let Some(target) = crate::rows::binding_target(row) {
                     captures.write(crate::capture::BeginBindingCapture {
                         target,
@@ -283,6 +288,11 @@ pub fn consume_settings_navigation(
                 if matches!(row.source, crate::model::SettingsRowSource::Action(action) if action.starts_with("controls.profile."))
                 {
                     profile_actions.write(crate::pages::controls::ActivateProfileRow(row_id));
+                    continue;
+                }
+                if matches!(row.source, crate::model::SettingsRowSource::Action(action) if action.starts_with("kit."))
+                {
+                    kit_actions.write(crate::kit::ActivateKitRow(row_id));
                     continue;
                 }
             }

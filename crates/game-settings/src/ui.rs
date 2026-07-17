@@ -104,6 +104,12 @@ struct DirtyExitOverlay;
 #[derive(Component)]
 struct ProfileWorkflowOverlay;
 
+#[derive(Component)]
+struct KitWorkflowOverlay;
+
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+struct KitWorkflowButton(crate::kit::KitModalAction);
+
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 struct ProfileWorkflowButton(crate::pages::controls::ProfileModalAction);
 
@@ -599,6 +605,7 @@ fn pointer_input(
     mut captures: Option<MessageWriter<crate::capture::BeginBindingCapture>>,
     access: Option<Res<crate::session::SettingsAccess>>,
     mut profile_actions: Option<MessageWriter<crate::pages::controls::ActivateProfileRow>>,
+    mut kit_actions: Option<MessageWriter<crate::kit::ActivateKitRow>>,
     runtime: crate::pages::PageRuntimeSignals,
 ) {
     if let Some(stack) = stack {
@@ -677,12 +684,18 @@ fn pointer_input(
             .get(row.0)
             .filter(|candidate| candidate.availability == RowAvailability::Enabled)
         {
-            if let Some(target) = crate::rows::binding_target(binding_row) {
-                if let Some(captures) = captures.as_mut() {
-                    captures.write(crate::capture::BeginBindingCapture {
-                        target,
-                        row: binding_row.id,
-                    });
+            if binding_row.id.0.starts_with("kit.throne.") {
+                if let Some(kit_actions) = kit_actions.as_mut() {
+                    kit_actions.write(crate::kit::ActivateKitRow(binding_row.id));
+                }
+            } else {
+                if let Some(target) = crate::rows::binding_target(binding_row) {
+                    if let Some(captures) = captures.as_mut() {
+                        captures.write(crate::capture::BeginBindingCapture {
+                            target,
+                            row: binding_row.id,
+                        });
+                    }
                 }
             }
             if matches!(binding_row.source, crate::model::SettingsRowSource::Action(action) if action.starts_with("controls.profile."))
@@ -690,6 +703,12 @@ fn pointer_input(
                 if let Some(profile_actions) = profile_actions.as_mut() {
                     profile_actions
                         .write(crate::pages::controls::ActivateProfileRow(binding_row.id));
+                }
+            }
+            if matches!(binding_row.source, crate::model::SettingsRowSource::Action(action) if action.starts_with("kit."))
+            {
+                if let Some(kit_actions) = kit_actions.as_mut() {
+                    kit_actions.write(crate::kit::ActivateKitRow(binding_row.id));
                 }
             }
         }
@@ -1051,6 +1070,99 @@ fn profile_workflow_pointer(
     }
 }
 
+fn sync_kit_workflow_overlay(
+    mut commands: Commands,
+    workflow: Res<crate::kit::KitWorkflowState>,
+    guided: Res<crate::kit::GuidedThroneState>,
+    roots: Query<Entity, With<SettingsRoot>>,
+    overlays: Query<Entity, With<KitWorkflowOverlay>>,
+    theme: Option<Res<ThemeResource>>,
+) {
+    if !workflow.is_changed() && !guided.is_changed() {
+        return;
+    }
+    for overlay in &overlays {
+        commands.entity(overlay).despawn();
+    }
+    let Some(mode) = workflow.mode else { return };
+    let Ok(root) = roots.single() else { return };
+    let theme = theme.as_deref().copied().unwrap_or_default().0;
+    commands.entity(root).with_children(|root| {
+        root.spawn((KitWorkflowOverlay, modal_overlay_node(), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.76))))
+            .with_children(|overlay| {
+                let panel = overlay_panel(overlay, &theme);
+                overlay.commands().entity(panel).with_children(|dialog| {
+                    let title = match mode {
+                        crate::kit::KitWorkflowMode::Port => "Select MIDI input port",
+                        crate::kit::KitWorkflowMode::ProfileSelect => "Select MIDI profile",
+                        crate::kit::KitWorkflowMode::ProfileCreate => "Create MIDI profile",
+                        crate::kit::KitWorkflowMode::ProfileRename => "Rename MIDI profile",
+                        crate::kit::KitWorkflowMode::ProfileDelete => "Delete MIDI profile",
+                        crate::kit::KitWorkflowMode::Threshold => "Velocity threshold",
+                        crate::kit::KitWorkflowMode::Guided => "Guided throne test",
+                    };
+                    dialog.spawn((Text::new(title), Theme::font(24.0), SemanticText(TypographyRole::Title), TextColor(theme.text_primary)));
+                    if matches!(mode, crate::kit::KitWorkflowMode::Port | crate::kit::KitWorkflowMode::ProfileSelect) {
+                        for (index, choice) in workflow.choices.iter().enumerate() {
+                            let marker = if workflow.selected == index { format!("{} ", StateMarker::Focus.label()) } else { String::new() };
+                            spawn_modal_button(dialog, KitWorkflowButton(crate::kit::KitModalAction::Choose(index)), format!("{marker}{choice}"), &theme);
+                        }
+                    } else {
+                        let copy = match mode {
+                            crate::kit::KitWorkflowMode::ProfileDelete => format!("Delete {}? Safe default: {}", workflow.active_name, workflow.fallback_name),
+                            crate::kit::KitWorkflowMode::Threshold => format!("Value: {} (0–127)", workflow.input),
+                            crate::kit::KitWorkflowMode::Guided => "Strike the requested MIDI note. Rebind and Clear use the same exclusive capture policy as Kit bindings.".to_owned(),
+                            _ => format!("Name: {}", workflow.input),
+                        };
+                        dialog.spawn((Text::new(copy), Theme::font(18.0), SemanticText(TypographyRole::Body), TextColor(theme.text_primary)));
+                        if mode == crate::kit::KitWorkflowMode::Threshold {
+                            spawn_modal_button(dialog, KitWorkflowButton(crate::kit::KitModalAction::Adjust(-1)), "Decrease", &theme);
+                            spawn_modal_button(dialog, KitWorkflowButton(crate::kit::KitModalAction::Adjust(1)), "Increase", &theme);
+                        }
+                        if mode == crate::kit::KitWorkflowMode::Guided {
+                            let status = match (&guided.expected, &guided.last_outcome) {
+                                (Some(verb), Some(outcome)) => format!("Expected: {} · Last result: {}", verb.label(), crate::kit::guided_outcome_copy(outcome)),
+                                (Some(verb), None) => format!("Expected: {}", verb.label()),
+                                (None, Some(outcome)) => format!("Complete · Last result: {}", crate::kit::guided_outcome_copy(outcome)),
+                                (None, None) => "Not active".into(),
+                            };
+                            dialog.spawn((Text::new(status), Theme::font(16.0), SemanticText(TypographyRole::Hint), TextColor(theme.text_secondary)));
+                            if crate::kit::guided_mutations_available(&guided) {
+                                spawn_modal_button(dialog, KitWorkflowButton(crate::kit::KitModalAction::Rebind), "Rebind", &theme);
+                                spawn_modal_button(dialog, KitWorkflowButton(crate::kit::KitModalAction::Clear), "Clear", &theme);
+                            }
+                        }
+                    }
+                    if let Some(error) = &workflow.error {
+                        dialog.spawn((Text::new(error.clone()), Theme::font(15.0), SemanticText(TypographyRole::Hint), TextColor(theme.judgment_miss)));
+                    }
+                    if !matches!(mode, crate::kit::KitWorkflowMode::Port | crate::kit::KitWorkflowMode::ProfileSelect | crate::kit::KitWorkflowMode::Guided) {
+                        spawn_modal_button(dialog, KitWorkflowButton(crate::kit::KitModalAction::Confirm), "Confirm", &theme);
+                    }
+                    spawn_modal_button(dialog, KitWorkflowButton(crate::kit::KitModalAction::Cancel), "Cancel", &theme);
+                });
+            });
+    });
+}
+
+fn kit_workflow_pointer(
+    buttons: Query<(&Interaction, &KitWorkflowButton), Changed<Interaction>>,
+    workflow: Res<crate::kit::KitWorkflowState>,
+    stack: Res<game_shell::NavContextStack>,
+    mut actions: MessageWriter<crate::kit::KitModalAction>,
+    mut mouse: MessageWriter<MouseIntent>,
+) {
+    if !workflow.is_open() || stack.top() != Some(game_shell::NavContext::ModalDialog) {
+        return;
+    }
+    if let Some(action) = buttons.iter().find_map(|(interaction, action)| {
+        (*interaction == Interaction::Pressed).then_some(action.0)
+    }) {
+        actions.write(action);
+        mouse.write(MouseIntent);
+    }
+}
+
 fn sync_binding_capture_overlay(
     mut commands: Commands,
     capture: Res<crate::capture::BindingCaptureState>,
@@ -1117,10 +1229,11 @@ fn binding_capture_pointer(
 
 fn suppress_underlay_prompt_during_input_workflow(
     workflow: Res<crate::pages::controls::ProfileWorkflowState>,
+    kit_workflow: Res<crate::kit::KitWorkflowState>,
     capture: Res<crate::capture::BindingCaptureState>,
     mut prompts: Query<&mut Node, With<SettingsPromptBar>>,
 ) {
-    let display = if workflow.is_open() || capture.is_open() {
+    let display = if workflow.is_open() || kit_workflow.is_open() || capture.is_open() {
         Display::None
     } else {
         Display::Flex
@@ -1344,6 +1457,7 @@ pub(super) fn plugin(app: &mut App) {
             (
                 dirty_exit_pointer,
                 profile_workflow_pointer,
+                kit_workflow_pointer,
                 binding_capture_pointer,
                 pointer_input,
             )
@@ -1362,6 +1476,7 @@ pub(super) fn plugin(app: &mut App) {
                 sync_dirty_exit_overlay,
                 sync_dirty_exit_focus,
                 sync_profile_workflow_overlay,
+                sync_kit_workflow_overlay,
                 sync_binding_capture_overlay,
             )
                 .chain()
@@ -1913,6 +2028,70 @@ mod tests {
     }
 
     #[test]
+    fn pressing_guided_row_arms_guide_without_starting_capture() {
+        let mut draft = crate::draft::SettingsDraft::from_entries(
+            dtx_config::Config::default(),
+            dtx_input::profiles::keyboard_registry(),
+            dtx_input::profiles::midi_registry(),
+        );
+        crate::pages::kit::apply_midi_profile_action(
+            &mut draft,
+            crate::pages::kit::MidiProfileAction::Duplicate,
+        )
+        .expect("editable MIDI profile");
+        let access = crate::session::SettingsAccess {
+            keyboard: crate::session::RegistryAccess::Writable,
+            midi: crate::session::RegistryAccess::Writable,
+        };
+        let readiness = dtx_input::InputReadiness::default();
+        let rows = crate::pages::runtime_rows(
+            SettingsPage::Kit,
+            &readiness,
+            Some(&draft),
+            Some(&access),
+            crate::pages::PageRuntime::default(),
+        );
+        let index = rows
+            .iter()
+            .position(|row| row.id == RowId("kit.throne.navigate-up"))
+            .expect("guided row");
+        let mut stack = game_shell::NavContextStack::default();
+        stack.push(game_shell::NavContext::SettingsRows);
+        let mut app = App::new();
+        app.insert_resource(SettingsState {
+            page: SettingsPage::Kit,
+            focus: SettingsFocus::Rows { index },
+        })
+        .insert_resource(stack)
+        .insert_resource(readiness)
+        .insert_resource(draft)
+        .insert_resource(access)
+        .add_message::<MouseIntent>()
+        .add_message::<crate::kit::ActivateKitRow>()
+        .add_message::<crate::capture::BeginBindingCapture>()
+        .add_systems(Update, pointer_input);
+        app.world_mut()
+            .spawn((SettingsRowButton(index), Interaction::Pressed));
+
+        app.update();
+
+        assert_eq!(
+            app.world_mut()
+                .resource_mut::<Messages<crate::kit::ActivateKitRow>>()
+                .drain()
+                .collect::<Vec<_>>(),
+            vec![crate::kit::ActivateKitRow(RowId("kit.throne.navigate-up"))]
+        );
+        assert_eq!(
+            app.world_mut()
+                .resource_mut::<Messages<crate::capture::BeginBindingCapture>>()
+                .drain()
+                .count(),
+            0
+        );
+    }
+
+    #[test]
     fn settings_shell_spawns_without_window_theme_or_readiness() {
         let mut app = App::new();
         app.insert_resource(SettingsState::default())
@@ -1939,18 +2118,11 @@ mod tests {
             .iter(app.world())
             .map(|text| text.0.as_str())
             .collect::<Vec<_>>();
-        assert!(visible_text.contains(&"Keyboard navigation is ready."));
-        assert!(visible_text.contains(&"No MIDI device is configured."));
-        assert!(
-            visible_text.contains(&"No connected MIDI device is available for throne navigation.")
-        );
-        assert_eq!(
-            visible_text
-                .iter()
-                .filter(|text| **text == "Status only")
-                .count(),
-            3
-        );
+        assert!(visible_text.contains(&"Ready"));
+        assert!(visible_text.contains(&"No device configured"));
+        assert!(visible_text.contains(&"No connected MIDI device"));
+        assert!(visible_text.contains(&"No song database loaded"));
+        assert!(visible_text.contains(&"Manage controls"));
     }
 
     #[test]
@@ -1968,6 +2140,7 @@ mod tests {
         let mut app = App::new();
         app.insert_resource(workflow)
             .init_resource::<crate::capture::BindingCaptureState>()
+            .init_resource::<crate::kit::KitWorkflowState>()
             .insert_resource(stack)
             .add_message::<ProfileModalAction>()
             .add_message::<MouseIntent>()
@@ -2099,6 +2272,7 @@ mod tests {
         let mut app = App::new();
         app.insert_resource(capture)
             .init_resource::<crate::pages::controls::ProfileWorkflowState>()
+            .init_resource::<crate::kit::KitWorkflowState>()
             .insert_resource(stack)
             .add_message::<CaptureModalAction>()
             .add_message::<MouseIntent>()

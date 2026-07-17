@@ -163,7 +163,7 @@ fn activate_profile_rows(
             continue;
         };
         let result = match action.0 .0 {
-            "controls.profile.select" => {
+            "controls.profile" | "controls.profile.select" => {
                 let builtins = keyboard_builtins();
                 workflow.choices = builtins
                     .keys()
@@ -458,7 +458,7 @@ pub fn rows(context: &PageContext<'_>) -> Vec<SettingsRow> {
             ),
         ),
         profile_action(
-            RowId("controls.profile.select"),
+            RowId("controls.profile"),
             "Select keyboard profile",
             "controls.profile.select",
             keyboard_availability.clone(),
