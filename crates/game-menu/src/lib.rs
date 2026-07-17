@@ -16,7 +16,6 @@ pub mod chart_stats;
 pub mod discovery;
 pub mod end;
 pub mod home;
-pub mod import_ui;
 pub mod song_loading;
 pub mod song_ready;
 pub mod song_select;
@@ -36,7 +35,6 @@ impl Plugin for GameMenuPlugin {
             home::plugin,
             song_ready::plugin,
             song_select::plugin,
-            import_ui::plugin,
             chart_stats::plugin,
             song_loading::plugin,
             end::plugin,

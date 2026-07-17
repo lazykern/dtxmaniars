@@ -9,6 +9,7 @@ use crate::model::{RowId, SettingsRow};
 #[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
 pub struct LibraryPageState {
     pub last_error: Option<String>,
+    pub notices: Vec<super::library_import::LibraryNotice>,
 }
 
 /// Typed activation shared by semantic navigation and pointer input.
@@ -119,6 +120,7 @@ pub fn rows(db: Option<&SongDb>, state: &LibraryPageState) -> Vec<SettingsRow> {
     if let Some(error) = &state.last_error {
         details.push(error.clone());
     }
+    details.extend(state.notices.iter().map(|notice| notice.text.clone()));
     scan.description = details.join("\n");
 
     let mut rescan = SettingsRow::action(RowId("library.rescan"), "Rescan library");
@@ -138,12 +140,12 @@ pub fn rows(db: Option<&SongDb>, state: &LibraryPageState) -> Vec<SettingsRow> {
 pub fn activation(row: &SettingsRow) -> Option<ActivateLibraryRow> {
     matches!(
         row.source,
-        crate::model::SettingsRowSource::Action("library.rescan")
+        crate::model::SettingsRowSource::Action("library.rescan" | "library.import")
     )
     .then_some(ActivateLibraryRow(row.id))
 }
 
-fn rescan_replacement(root: &std::path::Path) -> Result<SongDb, ScanError> {
+pub(crate) fn rescan_replacement(root: &std::path::Path) -> Result<SongDb, ScanError> {
     let mut replacement = SongDb::default();
     replacement.rescan(root)?;
     Ok(replacement)
@@ -326,6 +328,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn library_notices_render_in_the_status_details() {
+        let state = LibraryPageState {
+            last_error: None,
+            notices: vec![crate::pages::library_import::LibraryNotice {
+                text: "Imported \"Pack\"".into(),
+                tone: crate::pages::library_import::LibraryNoticeTone::Success,
+            }],
+        };
+
+        let rows = rows(None, &state);
+
+        assert!(rows[1].description.contains("Imported \"Pack\""));
+    }
+
     fn song(path: &str, title: &str) -> SongInfo {
         SongInfo {
             path: path.into(),
@@ -394,6 +411,7 @@ mod tests {
         };
         let mut state = LibraryPageState {
             last_error: Some("old error".into()),
+            notices: Vec::new(),
         };
 
         complete_rescan(&mut live, &mut state, &root, Ok(replacement));
@@ -404,7 +422,7 @@ mod tests {
     }
 
     #[test]
-    fn only_rescan_row_maps_to_the_typed_library_activation() {
+    fn library_actions_map_to_the_typed_library_activation() {
         let rescan = SettingsRow::action(RowId("library.rescan"), "Rescan");
         let import = SettingsRow::action(RowId("library.import"), "Import");
 
@@ -412,7 +430,10 @@ mod tests {
             activation(&rescan),
             Some(ActivateLibraryRow(RowId("library.rescan")))
         );
-        assert_eq!(activation(&import), None);
+        assert_eq!(
+            activation(&import),
+            Some(ActivateLibraryRow(RowId("library.import")))
+        );
     }
 
     fn controller_app(db: SongDb) -> App {

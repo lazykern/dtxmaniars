@@ -1548,6 +1548,7 @@ pub(super) fn plugin(app: &mut App) {
                 .chain()
                 .after(crate::navigation::consume_settings_navigation)
                 .after(crate::pages::library::LibraryActionSet)
+                .after(crate::pages::library_import::LibraryImportPollSet)
                 .after(crate::persistence::apply_settings_messages)
                 .before(PromptBarUpdateSet)
                 .run_if(in_state(game_shell::AppState::Settings)),

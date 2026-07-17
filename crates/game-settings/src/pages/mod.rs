@@ -6,6 +6,7 @@ pub mod controls;
 pub mod gameplay;
 pub mod kit;
 pub mod library;
+pub mod library_import;
 pub mod setup;
 pub mod visuals;
 

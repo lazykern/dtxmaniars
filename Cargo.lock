@@ -3338,7 +3338,6 @@ dependencies = [
  "dtx-ui",
  "game-shell",
  "gameplay-drums",
- "rfd",
 ]
 
 [[package]]
@@ -3371,6 +3370,7 @@ dependencies = [
  "dtx-ui",
  "game-shell",
  "gameplay-drums",
+ "rfd",
  "thiserror 1.0.69",
 ]
 
