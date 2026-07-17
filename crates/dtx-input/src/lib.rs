@@ -41,6 +41,10 @@ pub mod readiness;
 pub mod resolver;
 
 pub use events::{LaneHit, LaneHitKind, LaneId};
+pub use profiles::{
+    validate_keyboard_bindings, validate_keyboard_registry, validate_midi_bindings,
+    validate_midi_registry, BindingProfileError,
+};
 pub use pump::{
     InputPumpSet, LastMidiHit, MidiConnected, RawInputOwned, ResolvedInputHit, SystemVerbHit,
     VerbSource,

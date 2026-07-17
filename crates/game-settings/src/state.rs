@@ -3,6 +3,7 @@
 use bevy::prelude::*;
 
 use crate::model::SettingsPage;
+use crate::session::{load_settings_session, SettingsBanners, SettingsStorage};
 
 /// Primary semantic focus level within Settings.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -36,8 +37,16 @@ impl Default for SettingsState {
     }
 }
 
-pub(super) fn enter_settings(mut state: ResMut<SettingsState>) {
+pub(super) fn enter_settings(
+    mut commands: Commands,
+    storage: Res<SettingsStorage>,
+    mut state: ResMut<SettingsState>,
+) {
     *state = SettingsState::default();
+    let loaded = load_settings_session(&storage);
+    commands.insert_resource(loaded.draft);
+    commands.insert_resource(loaded.access);
+    commands.insert_resource(SettingsBanners(loaded.banners));
 }
 
 #[cfg(test)]
