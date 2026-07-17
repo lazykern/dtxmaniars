@@ -57,7 +57,7 @@ pub fn reveal_offset(
 struct SettingsCategoryViewport;
 
 #[derive(Component)]
-struct SettingsRoot;
+pub(super) struct SettingsRoot;
 
 #[derive(Component)]
 struct SettingsCategoryStrip;
