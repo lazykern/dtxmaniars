@@ -1,17 +1,55 @@
 //! Pure row construction for each Settings category.
 
+pub mod accessibility;
+pub mod audio;
 pub mod controls;
+pub mod gameplay;
 pub mod kit;
 pub mod setup;
+pub mod visuals;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
+use dtx_config::settings::SettingId;
 use dtx_input::{ActiveInputIdentity, InputReadiness, LastMidiHit};
 
 use crate::{
     draft::SettingsDraft,
-    model::{SettingsPage, SettingsRow},
+    model::{PreviewEffect, SettingsPage, SettingsRow},
     session::SettingsAccess,
 };
+
+pub use accessibility::ACCESSIBILITY_SETTINGS;
+pub use audio::AUDIO_SETTINGS;
+pub use gameplay::GAMEPLAY_SETTINGS;
+pub use visuals::VISUAL_SETTINGS;
+
+/// Classify the reversible live-preview domain owned by a persisted setting.
+pub const fn preview_effect(id: SettingId) -> PreviewEffect {
+    match id {
+        SettingId::MasterVolume | SettingId::BgmVolume | SettingId::DrumVolume => {
+            PreviewEffect::Volume
+        }
+        SettingId::BgaOpacity | SettingId::MovieOpacity => PreviewEffect::VisualOpacity,
+        SettingId::Vsync => PreviewEffect::Presentation,
+        SettingId::TextScale
+        | SettingId::ReduceMotion
+        | SettingId::ReduceFlashes
+        | SettingId::BackgroundMotion => PreviewEffect::Accessibility,
+        SettingId::PromptSource => PreviewEffect::PromptSource,
+        _ => PreviewEffect::None,
+    }
+}
+
+fn config_rows(ids: &[SettingId], config: &dtx_config::Config) -> Vec<SettingsRow> {
+    ids.iter()
+        .copied()
+        .map(|id| {
+            let mut row = crate::rows::config_row(id, preview_effect(id));
+            row.value = (dtx_config::settings::descriptor(id).value)(config);
+            row
+        })
+        .collect()
+}
 
 /// Complete chart-independent data exposed to page row builders.
 pub struct PageContext<'a> {
@@ -108,7 +146,11 @@ pub fn rows_with_context(page: SettingsPage, context: &PageContext<'_>) -> Vec<S
         SettingsPage::Setup => setup::rows(context),
         SettingsPage::Controls => controls::rows(context),
         SettingsPage::Kit => kit::rows(context),
-        _ => Vec::new(),
+        SettingsPage::Audio => audio::rows(context),
+        SettingsPage::Gameplay => gameplay::rows(context),
+        SettingsPage::Visuals => visuals::rows(context),
+        SettingsPage::Library => Vec::new(),
+        SettingsPage::Accessibility => accessibility::rows(context),
     }
 }
 
@@ -169,24 +211,56 @@ pub fn rows(page: SettingsPage, readiness: &InputReadiness) -> Vec<SettingsRow> 
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use dtx_config::settings::{SettingId, SETTING_DESCRIPTORS};
+
     use super::*;
 
     #[test]
-    fn later_pages_remain_truthfully_empty() {
-        let readiness = InputReadiness::default();
+    fn application_pages_cover_every_descriptor_once() {
+        let ids = AUDIO_SETTINGS
+            .iter()
+            .chain(GAMEPLAY_SETTINGS)
+            .chain(VISUAL_SETTINGS)
+            .chain(ACCESSIBILITY_SETTINGS)
+            .copied()
+            .collect::<Vec<_>>();
+        let unique = ids.iter().copied().collect::<BTreeSet<_>>();
+        let described = SETTING_DESCRIPTORS
+            .iter()
+            .map(|descriptor| descriptor.id)
+            .collect::<BTreeSet<_>>();
 
-        for page in SettingsPage::ALL.into_iter().filter(|page| {
-            !matches!(
-                page,
-                SettingsPage::Setup | SettingsPage::Controls | SettingsPage::Kit
-            )
-        }) {
-            assert!(
-                rows(page, &readiness).is_empty(),
-                "{} must be empty",
-                page.key()
-            );
-            assert!(!page.empty_message().is_empty());
-        }
+        assert_eq!(ids.len(), unique.len());
+        assert_eq!(unique, described);
+    }
+
+    #[test]
+    fn preview_classification_is_closed_and_safe() {
+        assert_eq!(
+            preview_effect(SettingId::MasterVolume),
+            crate::model::PreviewEffect::Volume
+        );
+        assert_eq!(
+            preview_effect(SettingId::BgaOpacity),
+            crate::model::PreviewEffect::VisualOpacity
+        );
+        assert_eq!(
+            preview_effect(SettingId::Vsync),
+            crate::model::PreviewEffect::Presentation
+        );
+        assert_eq!(
+            preview_effect(SettingId::ReduceMotion),
+            crate::model::PreviewEffect::Accessibility
+        );
+        assert_eq!(
+            preview_effect(SettingId::PromptSource),
+            crate::model::PreviewEffect::PromptSource
+        );
+        assert_eq!(
+            preview_effect(SettingId::ScrollSpeed),
+            crate::model::PreviewEffect::None
+        );
     }
 }

@@ -874,7 +874,7 @@ mod tests {
     #[test]
     fn catalog_indexes_only_semantic_fields_in_stable_page_order() {
         let entries = search_catalog(&dtx_input::InputReadiness::default());
-        assert_eq!(entries.len(), 92);
+        assert_eq!(entries.len(), 127);
         assert!(entries
             .iter()
             .enumerate()
@@ -893,7 +893,7 @@ mod tests {
         );
         assert_eq!(
             entries.last().map(|entry| entry.stable_id),
-            Some("kit.throne.open-system-menu")
+            Some("accessibility.prompt-source")
         );
         assert!(entries.iter().all(|entry| {
             !entry.stable_id.contains("runtime")

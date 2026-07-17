@@ -803,7 +803,11 @@ mod tests {
                 SettingsPage::Kit,
                 Some("kit.throne.navigate-up"),
             ),
-            ("setup.calibrate-latency", SettingsPage::Audio, None),
+            (
+                "setup.calibrate-latency",
+                SettingsPage::Gameplay,
+                Some("gameplay.input-offset"),
+            ),
             ("setup.manage-library", SettingsPage::Library, None),
         ] {
             if page == SettingsPage::Kit {

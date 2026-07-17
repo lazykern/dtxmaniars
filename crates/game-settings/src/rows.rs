@@ -5,8 +5,6 @@ use dtx_config::{
 };
 use dtx_core::EChannel;
 use dtx_input::SystemVerb;
-use dtx_ui::AccessibilityPolicy;
-use game_shell::PromptSourcePreference;
 
 use crate::{
     draft::SettingsDraft,
@@ -14,6 +12,27 @@ use crate::{
         PreviewEffect, RowAvailability, RowId, SettingsRow, SettingsRowSource, SettingsTarget,
     },
 };
+
+/// Construct a semantic row directly from the persisted setting descriptor.
+pub fn config_row(id: dtx_config::settings::SettingId, effect: PreviewEffect) -> SettingsRow {
+    let item = descriptor(id);
+    SettingsRow {
+        id: RowId(item.id.key()),
+        label: item.label.into(),
+        value: (item.value)(&Config::default()),
+        description: item.description.into(),
+        keywords: item.keywords.to_vec(),
+        kind: match item.kind {
+            SettingKind::Toggle => crate::model::SettingsRowKind::Toggle,
+            SettingKind::Choice { .. } => crate::model::SettingsRowKind::Choice,
+            SettingKind::Stepper { .. } => crate::model::SettingsRowKind::Stepper,
+            SettingKind::Slider { .. } => crate::model::SettingsRowKind::Slider,
+        },
+        availability: RowAvailability::Enabled,
+        source: SettingsRowSource::Config(id),
+        preview_effect: effect,
+    }
+}
 
 /// A binding slot whose next source is captured by the exclusive capture flow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,53 +262,10 @@ pub fn restore_entry_previews(draft: &SettingsDraft) -> Vec<PreviewChanged> {
     .collect()
 }
 
-/// PR6 owns only policy and prompt preview resources. PR7 adds audio, BGA,
-/// window-presentation, and other presentation consumers.
-pub fn apply_pr6_preview(
-    preview: &PreviewChanged,
-    policy: &mut AccessibilityPolicy,
-    prompt: &mut PromptSourcePreference,
-) {
-    match preview.effect {
-        PreviewEffect::Accessibility => {
-            *policy = AccessibilityPolicy::from(&preview.config.accessibility);
-        }
-        PreviewEffect::PromptSource => {
-            *prompt = PromptSourcePreference::from(preview.config.accessibility.prompt_source);
-        }
-        PreviewEffect::None
-        | PreviewEffect::Volume
-        | PreviewEffect::VisualOpacity
-        | PreviewEffect::Presentation => {}
-    }
-}
-
-pub(super) fn apply_preview_messages(
-    mut previews: MessageReader<PreviewChanged>,
-    mut policy: Option<ResMut<AccessibilityPolicy>>,
-    mut prompt: Option<ResMut<PromptSourcePreference>>,
-) {
-    for preview in previews.read() {
-        if let (Some(policy), Some(prompt)) = (policy.as_deref_mut(), prompt.as_deref_mut()) {
-            apply_pr6_preview(preview, policy, prompt);
-        } else if let Some(policy) = policy.as_deref_mut() {
-            if preview.effect == PreviewEffect::Accessibility {
-                *policy = AccessibilityPolicy::from(&preview.config.accessibility);
-            }
-        } else if let Some(prompt) = prompt.as_deref_mut() {
-            if preview.effect == PreviewEffect::PromptSource {
-                *prompt = PromptSourcePreference::from(preview.config.accessibility.prompt_source);
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use dtx_config::{settings::SettingId, Config, PromptSourceMode};
     use dtx_input::profiles::{keyboard_registry, midi_registry};
-    use dtx_ui::AccessibilityPolicy;
-    use game_shell::{InputSource, PromptSourcePreference};
 
     use crate::{
         draft::SettingsDraft,
@@ -303,21 +279,6 @@ mod tests {
 
     fn fixture_draft() -> SettingsDraft {
         SettingsDraft::from_entries(Config::default(), keyboard_registry(), midi_registry())
-    }
-
-    fn config_row(id: SettingId, effect: PreviewEffect) -> SettingsRow {
-        let descriptor = dtx_config::settings::descriptor(id);
-        SettingsRow {
-            id: RowId(descriptor.id.key()),
-            label: descriptor.label.into(),
-            value: (descriptor.value)(&Config::default()),
-            description: descriptor.description.into(),
-            keywords: descriptor.keywords.to_vec(),
-            kind: crate::model::SettingsRowKind::Slider,
-            availability: RowAvailability::Enabled,
-            source: SettingsRowSource::Config(id),
-            preview_effect: effect,
-        }
     }
 
     #[test]
@@ -452,29 +413,13 @@ mod tests {
     }
 
     #[test]
-    fn preview_messages_carry_draft_or_entry_config_and_apply_only_pr6_effects() {
+    fn preview_messages_carry_draft_or_entry_config_for_every_safe_effect() {
         let mut draft = fixture_draft();
         draft.config.entry.accessibility.reduce_motion = false;
-        draft.config.entry.accessibility.prompt_source = PromptSourceMode::Automatic;
         draft.config.draft.accessibility.reduce_motion = true;
-        draft.config.draft.accessibility.prompt_source = PromptSourceMode::Keyboard;
 
-        let mut policy = AccessibilityPolicy::default();
-        let mut prompt = PromptSourcePreference::Automatic;
         let draft_message = preview_for_draft(PreviewEffect::Accessibility, &draft);
-        apply_pr6_preview(&draft_message, &mut policy, &mut prompt);
-        assert_eq!(
-            policy,
-            AccessibilityPolicy::from(&draft_message.config.accessibility)
-        );
-        assert_eq!(prompt, PromptSourcePreference::Automatic);
-
-        let prompt_message = preview_for_draft(PreviewEffect::PromptSource, &draft);
-        apply_pr6_preview(&prompt_message, &mut policy, &mut prompt);
-        assert_eq!(
-            prompt,
-            PromptSourcePreference::Always(InputSource::Keyboard)
-        );
+        assert_eq!(draft_message.config, draft.config.draft);
 
         let restored = restore_entry_previews(&draft);
         assert_eq!(restored.len(), 5);
@@ -491,15 +436,9 @@ mod tests {
                 PreviewEffect::Presentation,
             ]
         );
-        for message in restored {
+        for message in &restored {
             assert_eq!(message.config, draft.config.entry);
-            apply_pr6_preview(&message, &mut policy, &mut prompt);
         }
-        assert_eq!(
-            policy,
-            AccessibilityPolicy::from(&draft.config.entry.accessibility)
-        );
-        assert_eq!(prompt, PromptSourcePreference::Automatic);
     }
 
     #[test]
@@ -519,7 +458,7 @@ mod tests {
             .add_message::<PreviewChanged>()
             .add_systems(
                 Update,
-                apply_preview_messages
+                crate::preview::apply_preview_messages
                     .in_set(SettingsPreviewApplySet)
                     .before(game_shell::PromptSourceSyncSet)
                     .before(dtx_ui::widget::nav_legend::PromptBarUpdateSet)

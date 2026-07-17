@@ -3360,6 +3360,9 @@ name = "game-settings"
 version = "0.0.0"
 dependencies = [
  "bevy",
+ "bevy_kira_audio",
+ "dtx-audio",
+ "dtx-bga",
  "dtx-config",
  "dtx-core",
  "dtx-input",
