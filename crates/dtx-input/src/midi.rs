@@ -175,7 +175,7 @@ fn stable_port_name(name: &str) -> &str {
 /// Two physically distinct devices that enumerate with the same matching name
 /// cannot be distinguished by this name-only contract; selection resolves to
 /// the first matching enumerated port.
-pub(crate) fn configured_port_matches(configured: &str, actual: &str) -> bool {
+pub fn configured_port_matches(configured: &str, actual: &str) -> bool {
     if configured.is_empty() {
         return false;
     }
