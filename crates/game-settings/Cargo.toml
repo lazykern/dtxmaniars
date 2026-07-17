@@ -12,6 +12,9 @@ workspace = true
 
 [dependencies]
 bevy = { workspace = true, features = ["bevy_state", "ui_api", "bevy_picking", "ui_picking"] }
+bevy_kira_audio = { workspace = true }
+dtx-audio = { workspace = true }
+dtx-bga = { path = "../dtx-bga" }
 dtx-core = { workspace = true }
 dtx-config = { workspace = true }
 dtx-input = { workspace = true }

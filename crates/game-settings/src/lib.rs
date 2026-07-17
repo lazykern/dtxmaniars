@@ -11,6 +11,7 @@ pub mod model;
 pub mod navigation;
 pub mod pages;
 pub mod persistence;
+pub mod preview;
 pub mod rows;
 pub mod search;
 pub mod session;
@@ -34,6 +35,7 @@ impl Plugin for GameSettingsPlugin {
             .init_resource::<rows::SettingsEditSnapshot>()
             .init_resource::<session::SettingsStorage>()
             .init_resource::<persistence::SettingsSaveStatus>()
+            .init_resource::<preview::PreviewVolumeState>()
             .add_message::<persistence::ApplySettings>()
             .add_message::<rows::PreviewChanged>()
             .add_plugins(navigation::plugin)
@@ -50,7 +52,7 @@ impl Plugin for GameSettingsPlugin {
                     pages::controls::refresh_draft_profiles
                         .after(navigation::consume_settings_navigation)
                         .after(persistence::apply_settings_messages),
-                    rows::apply_preview_messages
+                    preview::apply_preview_messages
                         .in_set(rows::SettingsPreviewApplySet)
                         .after(navigation::consume_settings_navigation)
                         .after(persistence::apply_settings_messages)

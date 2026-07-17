@@ -113,7 +113,7 @@ pub fn rows(context: &PageContext<'_>) -> Vec<SettingsRow> {
         link(
             RowId("setup.calibrate-latency"),
             "Calibrate input latency",
-            SettingsTarget::row(SettingsPage::Audio, "audio.input-offset"),
+            SettingsTarget::row(SettingsPage::Gameplay, "gameplay.input-offset"),
         ),
         link(
             RowId("setup.manage-library"),
@@ -270,8 +270,8 @@ mod tests {
         assert_eq!(
             target("setup.calibrate-latency"),
             Some(SettingsTarget::row(
-                SettingsPage::Audio,
-                "audio.input-offset"
+                SettingsPage::Gameplay,
+                "gameplay.input-offset"
             ))
         );
         assert_eq!(
