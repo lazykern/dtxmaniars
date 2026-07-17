@@ -224,6 +224,10 @@ fn apply_row_click_with_draft(
     snapshot: &mut crate::rows::SettingsEditSnapshot,
     deep_link: &mut crate::model::SettingsDeepLink,
 ) -> Option<crate::rows::PreviewChanged> {
+    let clicked = rows.get(index)?;
+    if clicked.availability != RowAvailability::Enabled {
+        return None;
+    }
     if let SettingsFocus::Edit { index: editing } = state.focus {
         if editing != index {
             accept_pointer_edit(state, rows, draft, snapshot, deep_link);
@@ -1082,7 +1086,7 @@ mod tests {
             source: crate::model::SettingsRowSource::Config(descriptor.id),
             preview_effect: crate::model::PreviewEffect::Volume,
         };
-        let rows = [row];
+        let rows = [row, SettingsRow::action(RowId("audio.other"), "Other row")];
         let mut draft = crate::draft::SettingsDraft::from_entries(
             dtx_config::Config::default(),
             dtx_input::profiles::keyboard_registry(),
@@ -1180,6 +1184,80 @@ mod tests {
         accept_pointer_edit(&mut state, &rows, &mut draft, &mut snapshot, &mut deep_link);
         assert!(snapshot.is_empty());
         assert_eq!(draft.config.draft.audio.master_volume, accepted_by_tab);
+    }
+
+    #[test]
+    fn disabled_or_missing_pointer_click_preserves_active_edit_for_keyboard_cancel() {
+        let descriptor =
+            dtx_config::settings::descriptor(dtx_config::settings::SettingId::MasterVolume);
+        let editable = SettingsRow {
+            id: RowId(descriptor.id.key()),
+            label: descriptor.label.into(),
+            value: String::new(),
+            description: String::new(),
+            keywords: Vec::new(),
+            kind: SettingsRowKind::Slider,
+            availability: RowAvailability::Enabled,
+            source: crate::model::SettingsRowSource::Config(descriptor.id),
+            preview_effect: crate::model::PreviewEffect::Volume,
+        };
+        let mut disabled = SettingsRow::action(RowId("audio.disabled"), "Disabled");
+        disabled.availability = RowAvailability::Disabled {
+            reason: "Unavailable".into(),
+        };
+        let rows = [editable, disabled];
+
+        for clicked in [1, usize::MAX] {
+            let mut draft = crate::draft::SettingsDraft::from_entries(
+                dtx_config::Config::default(),
+                dtx_input::profiles::keyboard_registry(),
+                dtx_input::profiles::midi_registry(),
+            );
+            let pre_edit = draft.config.draft.audio.master_volume;
+            let mut snapshot = crate::rows::SettingsEditSnapshot::default();
+            snapshot.begin(rows[0].id, &draft);
+            crate::rows::dispatch_row_command_with_snapshot(
+                &rows[0],
+                crate::rows::RowCommand::Adjust {
+                    delta: -1,
+                    coarse: false,
+                },
+                &mut draft,
+                &mut snapshot,
+            )
+            .expect("adjust succeeds");
+            let mut state = SettingsState {
+                page: SettingsPage::Audio,
+                focus: SettingsFocus::Edit { index: 0 },
+            };
+            let mut deep_link = crate::model::SettingsDeepLink::default();
+            let before = (state.focus, draft.clone(), snapshot.clone(), deep_link);
+
+            assert_eq!(
+                apply_row_click_with_draft(
+                    &mut state,
+                    &rows,
+                    clicked,
+                    &mut draft,
+                    &mut snapshot,
+                    &mut deep_link,
+                ),
+                None
+            );
+            assert_eq!(
+                (state.focus, draft.clone(), snapshot.clone(), deep_link),
+                before
+            );
+
+            crate::rows::dispatch_row_command_with_snapshot(
+                &rows[0],
+                crate::rows::RowCommand::CancelEdit,
+                &mut draft,
+                &mut snapshot,
+            )
+            .expect("cancel succeeds");
+            assert_eq!(draft.config.draft.audio.master_volume, pre_edit);
+        }
     }
 
     #[test]
