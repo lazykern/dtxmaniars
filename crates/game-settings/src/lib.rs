@@ -7,6 +7,7 @@ pub mod draft;
 pub mod model;
 pub mod navigation;
 pub mod pages;
+pub mod persistence;
 pub mod session;
 pub mod state;
 pub mod ui;
@@ -24,8 +25,11 @@ impl Plugin for GameSettingsPlugin {
         app.init_resource::<state::SettingsState>()
             .init_resource::<model::SettingsDeepLink>()
             .init_resource::<session::SettingsStorage>()
+            .init_resource::<persistence::SettingsSaveStatus>()
+            .add_message::<persistence::ApplySettings>()
             .add_plugins(navigation::plugin)
             .add_plugins(ui::plugin)
+            .add_systems(Update, persistence::apply_settings_messages)
             .add_systems(
                 OnEnter(AppState::Settings),
                 (state::enter_settings, ui::spawn_settings_shell).chain(),

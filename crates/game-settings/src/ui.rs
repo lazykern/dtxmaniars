@@ -243,6 +243,10 @@ pub(super) fn spawn_settings_shell(
             ));
             root.spawn((
                 SettingsDirtyBarSlot,
+                Text::new("0 unsaved domains"),
+                Theme::font(14.0),
+                SemanticText(TypographyRole::Body),
+                TextColor(theme.text_secondary),
                 Node {
                     width: Val::Percent(100.0),
                     min_height: Val::Px(1.0),
@@ -613,6 +617,25 @@ fn reveal_selected_tab(
     }
 }
 
+fn sync_dirty_bar(
+    draft: Option<Res<crate::draft::SettingsDraft>>,
+    status: Option<Res<crate::persistence::SettingsSaveStatus>>,
+    mut bars: Query<&mut Text, With<SettingsDirtyBarSlot>>,
+) {
+    let Some(draft) = draft else {
+        return;
+    };
+    let copy = status.as_deref().map_or_else(
+        || crate::persistence::unsaved_domains_copy(&draft),
+        |status| crate::persistence::save_status_copy(&draft, status),
+    );
+    for mut text in &mut bars {
+        if text.0 != copy {
+            text.0.clone_from(&copy);
+        }
+    }
+}
+
 pub(super) fn plugin(app: &mut App) {
     app.add_message::<MouseIntent>()
         .add_systems(
@@ -628,9 +651,11 @@ pub(super) fn plugin(app: &mut App) {
                 sync_focus_markers,
                 sync_prompt,
                 sync_category_layout,
+                sync_dirty_bar,
             )
                 .chain()
                 .after(crate::navigation::consume_settings_navigation)
+                .after(crate::persistence::apply_settings_messages)
                 .before(PromptBarUpdateSet)
                 .run_if(in_state(game_shell::AppState::Settings)),
         )
