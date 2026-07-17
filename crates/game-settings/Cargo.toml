@@ -16,5 +16,7 @@ dtx-core = { workspace = true }
 dtx-config = { workspace = true }
 dtx-input = { workspace = true }
 dtx-library = { workspace = true }
+dtx-persistence = { workspace = true }
 dtx-ui = { workspace = true }
 game-shell = { workspace = true }
+thiserror = { workspace = true }

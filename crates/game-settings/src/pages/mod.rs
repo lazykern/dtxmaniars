@@ -1,11 +1,106 @@
 //! Pure row construction for each Settings category.
 
-use dtx_input::{InputReadiness, MidiGameplay, ThroneStatus};
+pub mod controls;
 
-use crate::model::{RowId, SettingsPage, SettingsRow};
+use dtx_input::{ActiveInputIdentity, InputReadiness, LastMidiHit, MidiGameplay, ThroneStatus};
+
+use crate::{
+    draft::SettingsDraft,
+    model::{RowId, SettingsPage, SettingsRow},
+    session::SettingsAccess,
+};
+
+/// Complete chart-independent data exposed to page row builders.
+pub struct PageContext<'a> {
+    pub draft: &'a SettingsDraft,
+    pub access: &'a SettingsAccess,
+    pub readiness: &'a InputReadiness,
+    pub identity: &'a ActiveInputIdentity,
+    pub midi_connected: bool,
+    pub last_midi_hit: &'a LastMidiHit,
+    pub song_db: Option<&'a dtx_library::SongDb>,
+    pub ports: &'a [String],
+}
+
+impl<'a> PageContext<'a> {
+    pub fn without_library(
+        draft: &'a SettingsDraft,
+        access: &'a SettingsAccess,
+        readiness: &'a InputReadiness,
+        identity: &'a ActiveInputIdentity,
+        midi_connected: bool,
+        last_midi_hit: &'a LastMidiHit,
+    ) -> Self {
+        Self {
+            draft,
+            access,
+            readiness,
+            identity,
+            midi_connected,
+            last_midi_hit,
+            song_db: None,
+            ports: &[],
+        }
+    }
+}
+
+/// Build rows from the live Settings draft and runtime context.
+pub fn rows_with_context(page: SettingsPage, context: &PageContext<'_>) -> Vec<SettingsRow> {
+    match page {
+        SettingsPage::Controls => controls::rows(context),
+        _ => setup_rows(page, context.readiness),
+    }
+}
+
+/// Build rows from optional live Settings resources, with truthful startup
+/// fallbacks for isolated plugin tests.
+pub fn runtime_rows(
+    page: SettingsPage,
+    readiness: &InputReadiness,
+    draft: Option<&SettingsDraft>,
+    access: Option<&SettingsAccess>,
+) -> Vec<SettingsRow> {
+    if page != SettingsPage::Controls {
+        return setup_rows(page, readiness);
+    }
+    let fallback_draft;
+    let draft = if let Some(draft) = draft {
+        draft
+    } else {
+        fallback_draft = SettingsDraft::from_entries(
+            dtx_config::Config::default(),
+            dtx_input::profiles::keyboard_registry(),
+            dtx_input::profiles::midi_registry(),
+        );
+        &fallback_draft
+    };
+    let fallback_access;
+    let access = if let Some(access) = access {
+        access
+    } else {
+        fallback_access = SettingsAccess {
+            keyboard: crate::session::RegistryAccess::Writable,
+            midi: crate::session::RegistryAccess::Writable,
+        };
+        &fallback_access
+    };
+    let identity = ActiveInputIdentity::default();
+    let last = LastMidiHit::default();
+    rows_with_context(
+        page,
+        &PageContext::without_library(draft, access, readiness, &identity, false, &last),
+    )
+}
 
 /// Build the rows currently backed by real application data.
 pub fn rows(page: SettingsPage, readiness: &InputReadiness) -> Vec<SettingsRow> {
+    if page == SettingsPage::Controls {
+        return runtime_rows(page, readiness, None, None);
+    }
+    setup_rows(page, readiness)
+}
+
+fn setup_rows(page: SettingsPage, readiness: &InputReadiness) -> Vec<SettingsRow> {
     if page != SettingsPage::Setup {
         return Vec::new();
     }
@@ -194,12 +289,12 @@ mod tests {
     }
 
     #[test]
-    fn non_setup_pages_are_truthfully_empty_in_pr5() {
+    fn pages_not_implemented_before_tasks_five_and_six_remain_truthfully_empty() {
         let readiness = InputReadiness::default();
 
         for page in SettingsPage::ALL
             .into_iter()
-            .filter(|page| *page != SettingsPage::Setup)
+            .filter(|page| !matches!(page, SettingsPage::Setup | SettingsPage::Controls))
         {
             assert!(
                 rows(page, &readiness).is_empty(),

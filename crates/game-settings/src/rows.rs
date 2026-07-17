@@ -188,6 +188,29 @@ fn activate_source(source: SettingsRowSource) -> Result<RowOutcome, String> {
     Ok(outcome)
 }
 
+/// Return the typed capture target owned by a binding row.
+pub fn binding_target(row: &SettingsRow) -> Option<BindingTarget> {
+    match row.source {
+        SettingsRowSource::KeyboardBinding {
+            lane: Some(lane),
+            verb: None,
+        } => Some(BindingTarget::KeyboardLane(lane)),
+        SettingsRowSource::KeyboardBinding {
+            lane: None,
+            verb: Some(verb),
+        } => Some(BindingTarget::KeyboardSystem(verb)),
+        SettingsRowSource::MidiBinding {
+            lane: Some(lane),
+            verb: None,
+        } => Some(BindingTarget::MidiLane(lane)),
+        SettingsRowSource::MidiBinding {
+            lane: None,
+            verb: Some(verb),
+        } => Some(BindingTarget::MidiSystem(verb)),
+        _ => None,
+    }
+}
+
 const fn preview_outcome(effect: PreviewEffect) -> RowOutcome {
     if matches!(effect, PreviewEffect::None) {
         RowOutcome::None

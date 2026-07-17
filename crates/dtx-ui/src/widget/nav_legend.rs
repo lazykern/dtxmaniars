@@ -123,6 +123,11 @@ pub struct PromptBar {
     pub device: PromptDevice,
 }
 
+/// Per-bar profile snapshot for transactional surfaces. When absent, prompt
+/// rendering continues to use the committed global profiles.
+#[derive(Component, Debug, Clone, Default)]
+pub struct PromptProfileOverride(pub ActiveInputProfiles);
+
 #[derive(Bundle)]
 pub struct PromptBarBundle {
     pub prompt: PromptBar,
@@ -158,11 +163,19 @@ pub struct PromptBarContent;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PromptBarUpdateSet;
 
+// A Bevy system's query tuple is its explicit dependency list.
+#[allow(clippy::type_complexity)]
 pub(crate) fn refresh_prompt_bars(
     mut commands: Commands,
     profiles: Option<Res<ActiveInputProfiles>>,
     theme: Res<crate::ThemeResource>,
-    mut bars: Query<(Entity, Ref<PromptBar>, &mut Node, Option<&Children>)>,
+    mut bars: Query<(
+        Entity,
+        Ref<PromptBar>,
+        Option<Ref<PromptProfileOverride>>,
+        &mut Node,
+        Option<&Children>,
+    )>,
     content: Query<(), With<PromptBarContent>>,
 ) {
     let profiles_changed = profiles
@@ -171,8 +184,14 @@ pub(crate) fn refresh_prompt_bars(
     let default_profiles = ActiveInputProfiles::default();
     let profiles = profiles.as_deref().unwrap_or(&default_profiles);
 
-    for (entity, prompt, mut node, children) in &mut bars {
-        if !prompt.is_changed() && !profiles_changed {
+    for (entity, prompt, profile_override, mut node, children) in &mut bars {
+        let override_changed = profile_override
+            .as_ref()
+            .is_some_and(|profile_override| profile_override.is_changed());
+        if !prompt.is_changed()
+            && !override_changed
+            && (profile_override.is_some() || !profiles_changed)
+        {
             continue;
         }
 
@@ -184,7 +203,10 @@ pub(crate) fn refresh_prompt_bars(
             }
         }
 
-        let items = render_prompt_items(&prompt.spec, prompt.device, profiles);
+        let bar_profiles = profile_override
+            .as_deref()
+            .map_or(profiles, |profile_override| &profile_override.0);
+        let items = render_prompt_items(&prompt.spec, prompt.device, bar_profiles);
         if items.is_empty() {
             node.display = Display::None;
             continue;
@@ -748,6 +770,55 @@ mod tests {
                 .iter(app.world())
                 .count(),
             1,
+        );
+    }
+
+    #[test]
+    fn local_profile_override_wins_without_mutating_global_profiles() {
+        let mut global = ActiveInputProfiles::default();
+        global
+            .keyboard
+            .system
+            .insert(SystemVerb::Confirm, vec![KeyCode::KeyQ]);
+        let global_snapshot = global.clone();
+        let mut local = ActiveInputProfiles::default();
+        local
+            .keyboard
+            .system
+            .insert(SystemVerb::Confirm, vec![KeyCode::KeyW]);
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .insert_resource(global)
+            .add_plugins(crate::plugin);
+        app.world_mut().spawn((
+            PromptBarBundle::new(PromptSpec::new(vec![PromptAction::new(
+                "Confirm",
+                [PromptTrigger::Verb(SystemVerb::Confirm)],
+            )])),
+            PromptProfileOverride(local),
+        ));
+
+        app.update();
+
+        let prompt_text = app
+            .world_mut()
+            .query_filtered::<&Text, With<crate::SemanticText>>()
+            .iter(app.world())
+            .map(|text| text.0.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(prompt_text, vec!["W", "Confirm"]);
+        assert_eq!(
+            app.world().resource::<ActiveInputProfiles>().keyboard.map,
+            global_snapshot.keyboard.map
+        );
+        assert_eq!(
+            app.world()
+                .resource::<ActiveInputProfiles>()
+                .keyboard
+                .system,
+            global_snapshot.keyboard.system
         );
     }
 

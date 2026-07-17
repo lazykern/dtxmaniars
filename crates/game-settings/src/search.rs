@@ -42,6 +42,9 @@ pub fn search_catalog(readiness: &dtx_input::InputReadiness) -> Vec<SearchEntry>
     let mut entries = Vec::new();
     for page in SettingsPage::ALL {
         for row in crate::pages::rows(page, readiness) {
+            if row.id.0.ends_with(".banner") {
+                continue;
+            }
             entries.push(entry_from_row(page, &row, ordinal));
             ordinal += 1;
         }
@@ -827,9 +830,48 @@ mod tests {
                 ("setup.keyboard", 0),
                 ("setup.midi-gameplay", 1),
                 ("setup.throne", 2),
+                ("controls.profile.select", 3),
+                ("controls.profile.create", 4),
+                ("controls.profile.rename", 5),
+                ("controls.profile.duplicate", 6),
+                ("controls.profile.delete", 7),
+                ("controls.lane.HH", 8),
+                ("controls.lane.SD", 9),
+                ("controls.lane.BD", 10),
+                ("controls.lane.HT", 11),
+                ("controls.lane.LT", 12),
+                ("controls.lane.FT", 13),
+                ("controls.lane.CY", 14),
+                ("controls.lane.HHO", 15),
+                ("controls.lane.RD", 16),
+                ("controls.lane.LC", 17),
+                ("controls.lane.LP", 18),
+                ("controls.lane.LBD", 19),
+                ("controls.system.navigate-up", 20),
+                ("controls.system.navigate-down", 21),
+                ("controls.system.navigate-left", 22),
+                ("controls.system.navigate-right", 23),
+                ("controls.system.confirm", 24),
+                ("controls.system.back", 25),
+                ("controls.system.previous-tab", 26),
+                ("controls.system.next-tab", 27),
+                ("controls.system.previous-page", 28),
+                ("controls.system.next-page", 29),
+                ("controls.system.decrease", 30),
+                ("controls.system.increase", 31),
+                ("controls.system.preview", 32),
+                ("controls.system.open-system-menu", 33),
+                ("controls.system.pause", 34),
+                ("controls.system.restart", 35),
+                ("controls.conflicts", 36),
+                ("controls.recovery", 37),
+                ("controls.mouse-policy", 38),
             ]
         );
         assert!(rank_search("status only", &entries).is_empty());
+        assert!(rank_search("input profiles", &entries)
+            .iter()
+            .all(|entry| entry.stable_id != "controls.banner"));
         assert!(rank_search("first available", &fixture_catalog()).is_empty());
     }
 
