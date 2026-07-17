@@ -226,8 +226,8 @@ mod tests {
             },
             ..Default::default()
         };
-        let mut active_chart = gameplay_drums::resources::ActiveChart::default();
-        active_chart.source_path = Some(chart_path);
+        let mut active_chart =
+            gameplay_drums::resources::ActiveChart::new(Default::default(), Some(chart_path));
         active_chart.chart.metadata.title = Some("Active sentinel chart".into());
         active_chart.chart.metadata.artist = Some("Performance sentinel".into());
         let performance = gameplay_drums::perf_common::PerformanceStageState {
