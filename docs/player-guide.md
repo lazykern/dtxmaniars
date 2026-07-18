@@ -41,8 +41,10 @@ Song Select supports:
 
 With a connected kit, the binding-aware on-screen prompts are authoritative.
 Under the built-in General MIDI profile, HH/CY moves, BD confirms, SD returns,
-and FT selects Practice where that action is offered; custom profiles may show
-different notes. Confirm the primary action in Song Ready to start loading.
+and FT sends `NextTab` to cycle Song Select's sort mode; custom profiles may
+show different notes. Confirm moves from songs to difficulty and then opens
+Song Ready in Normal mode. To enter Practice from a kit, move the Song Ready
+cursor to its mode/action controls and Confirm Open Practice Setup.
 
 Song Ready is the checkpoint before loading. It shows the selected song and
 difficulty alongside mode, fail-mode, lane-speed, and audio controls. Keyboard
@@ -153,13 +155,13 @@ compatible chart score history.
 
 ## Practice transport
 
-From Song Select, press `Shift+Enter` or hit FT at the kit difficulty level to
-open Song Ready with Practice selected. Confirm Open Practice Setup to load the
-chart. The Practice action on Results can also enter Practice. Every route
-opens Practice Setup before any attempt begins. Setup uses the loaded
-playfield, notes, BGA, audio, and timeline as a preview, but preview starts
-stopped and drum input is not judged. Preview does not change score, combo,
-gauge, attempt history, lane diagnosis, Wait, or Ramp.
+From Song Select, press `Shift+Enter` to open Song Ready with Practice selected.
+From a kit, Confirm into Song Ready, move its cursor to Practice/Open Practice
+Setup, and Confirm. The Practice action on Results can also enter Practice.
+Every route opens Practice Setup before any attempt begins. Setup uses the
+loaded playfield, notes, BGA, audio, and timeline as a preview, but preview
+starts stopped and drum input is not judged. Preview does not change score,
+combo, gauge, attempt history, lane diagnosis, Wait, or Ramp.
 
 Setup contains loop, tempo, snap, pre-roll, count-in, trainer, and saved-loop
 controls. Trainer is exactly one of Off, Wait, or Ramp. The Progress tab shows
@@ -204,7 +206,9 @@ Any first navigation input finishes the reveal and is consumed. Then use
 left/right to select Continue, Retry, or Practice; `Enter`/`Space` activates,
 `Esc` continues immediately, `R` retries, and `Tab` toggles details. Kit prompts
 show the active profile's effective bindings; the built-in General MIDI profile
-uses HH/CY to move, BD to activate, SD to continue, and FT for Practice.
+uses HH/CY to move the Continue/Retry/Practice cursor, BD to activate the
+selected action, and SD to continue. FT sends `NextTab`, which Results ignores;
+it is not a direct Practice shortcut.
 
 For a qualifying normal run, Results compares the score with existing native
 history and derives the weakest lane and section from recorded timing events.

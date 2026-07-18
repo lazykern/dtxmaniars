@@ -45,9 +45,10 @@ pub(crate) enum ResultAction {
     None,
 }
 
-/// HH/CY (Up/Down) and keyboard ←/→ (router-delivered NavigateLeft/Right)
-/// move the cursor, clamped at the ends. BD/Enter activates, SD/Esc
-/// continues, FT jumps to practice.
+/// Navigate Up/Down/Left/Right moves the cursor, clamped at the ends. Confirm
+/// activates the selected Continue/Retry/Practice action and Back continues
+/// immediately. `NextTab` (the built-in profile's floor-tom binding) has no
+/// direct Results action.
 pub(crate) fn reduce_result_nav(cursor: ResultVerb, verb: SystemVerb) -> ResultAction {
     match verb {
         SystemVerb::NavigateUp | SystemVerb::NavigateLeft | SystemVerb::Decrease => {

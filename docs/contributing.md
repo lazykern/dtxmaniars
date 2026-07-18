@@ -43,10 +43,14 @@ Navigation and chart-independent Settings follow
 [ADR-0017](decisions/0017-unified-input-and-settings-boundary.md). Add non-lane
 commands to the persisted `SystemVerb` vocabulary in `dtx-input`; do not infer
 menu actions from drum lanes. `game-shell` owns routing, while each screen
-pushes/pops its own contexts and consumes `NavAction`. General configuration,
-keyboard/MIDI profile drafts, readiness recovery, latency, library actions,
-and accessibility belong to `game-settings`. The chart-backed editor is only
-the Lanes/Widgets full-layout surface.
+and context-owning overlay pushes/pops only its own contexts and consumes
+keyboard/MIDI `NavAction`. Guarded local modals must suppress background
+consumers and own active-frame actions exactly once. Pointer handlers invoke
+equivalent screen actions and publish mouse-source intent rather than entering
+the configured binding router. General configuration, keyboard/MIDI profile
+drafts, readiness recovery, latency, library actions, and accessibility belong
+to `game-settings`. The chart-backed editor is only the Lanes/Widgets
+full-layout surface.
 
 ## Development loop
 

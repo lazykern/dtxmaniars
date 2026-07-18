@@ -101,8 +101,10 @@ Unified input and Settings follow
 [ADR-0017](docs/decisions/0017-unified-input-and-settings-boundary.md):
 `dtx-input` owns persisted `SystemVerb` bindings, effective resolution, and
 readiness; `game-shell` routes by the context stack; each screen owns its
-contexts and consumes `NavAction`; `game-settings` owns all chart-independent
-Settings drafts. The chart-backed editor exposes only Lanes and Widgets.
+contexts and consumes keyboard/MIDI `NavAction`; pointer handlers invoke
+equivalent screen actions and publish mouse-source intent. `game-settings` owns
+all chart-independent Settings drafts. The chart-backed editor exposes only
+Lanes and Widgets.
 
 ## Bevy conventions
 

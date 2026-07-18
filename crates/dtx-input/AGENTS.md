@@ -14,8 +14,11 @@ lanes.
   context separates their use. Live-system verbs remain lane-exclusive so one
   hit cannot both judge and mutate performance state.
 - Defaults match the reference keyboard layout and General MIDI percussion
-  notes. Per-keyboard semantic fallback keeps keyboard navigation reachable;
-  MIDI system verbs are intentionally unbound by default.
+  notes. Per-keyboard semantic fallback keeps keyboard navigation reachable.
+  The built-in MIDI profile assigns General MIDI notes to the common menu
+  verbs (including floor tom for `NextTab`); live-system verbs
+  `OpenSystemMenu`, `Pause`, and `Restart` are intentionally unbound because a
+  safe spare kit note cannot be assumed.
 - `keyboard-profiles.toml` and `midi-profiles.toml` are separate version-1,
   atomically replaced registries with built-ins, user profiles, copy/rename,
   migration, backup, and reset behavior.
