@@ -585,6 +585,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             OnEnter(AppState::SongSelect),
             (
+                push_song_select_context,
                 clear_result_return_state,
                 ensure_song_db_loaded,
                 reset_search,
@@ -599,11 +600,18 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             OnExit(AppState::SongSelect),
             (
+                pop_song_select_contexts,
                 stop_preview_system,
                 stop_bgm_system,
                 despawn_stage::<SongSelectEntity>,
             )
                 .chain(),
+        )
+        .add_systems(
+            Update,
+            refine_song_select_context
+                .in_set(game_shell::NavStackRefineSet)
+                .run_if(in_state(AppState::SongSelect)),
         )
         .add_systems(
             Update,
@@ -641,6 +649,35 @@ pub fn plugin(app: &mut App) {
             )
                 .run_if(in_state(AppState::SongSelect)),
         );
+}
+
+fn push_song_select_context(mut stack: ResMut<game_shell::NavContextStack>) {
+    stack.push(game_shell::NavContext::SongSelectSongs);
+}
+
+fn pop_song_select_contexts(mut stack: ResMut<game_shell::NavContextStack>) {
+    stack.pop(game_shell::NavContext::SongSelectSongs);
+    stack.pop(game_shell::NavContext::SongSelectDifficulty);
+}
+
+pub(crate) fn refine_song_select_context(
+    focus: Res<SongSelectFocus>,
+    mut stack: ResMut<game_shell::NavContextStack>,
+) {
+    use game_shell::NavContext;
+    let desired = match *focus {
+        SongSelectFocus::Songs => NavContext::SongSelectSongs,
+        SongSelectFocus::Difficulty => NavContext::SongSelectDifficulty,
+    };
+    if matches!(
+        stack.top(),
+        Some(NavContext::SongSelectSongs | NavContext::SongSelectDifficulty)
+    ) && stack.top() != Some(desired)
+    {
+        stack.pop(NavContext::SongSelectSongs);
+        stack.pop(NavContext::SongSelectDifficulty);
+        stack.push(desired);
+    }
 }
 
 fn clear_result_return_state(mut state: ResMut<ResultReturnState>) {
@@ -2499,6 +2536,31 @@ mod tests {
     use dtx_ui::widget::nav_legend::{PromptSpec, PromptTrigger};
 
     use super::*;
+
+    #[test]
+    fn nav_context_focus_refines_owned_alternatives_and_preserves_modal() {
+        let mut app = App::new();
+        app.init_resource::<game_shell::NavContextStack>()
+            .insert_resource(SongSelectFocus::Difficulty)
+            .add_systems(Update, refine_song_select_context);
+        app.world_mut()
+            .resource_mut::<game_shell::NavContextStack>()
+            .push(game_shell::NavContext::SongSelectSongs);
+        app.update();
+        assert_eq!(
+            app.world().resource::<game_shell::NavContextStack>().top(),
+            Some(game_shell::NavContext::SongSelectDifficulty)
+        );
+        app.world_mut()
+            .resource_mut::<game_shell::NavContextStack>()
+            .push(game_shell::NavContext::ModalDialog);
+        *app.world_mut().resource_mut::<SongSelectFocus>() = SongSelectFocus::Songs;
+        app.update();
+        assert_eq!(
+            app.world().resource::<game_shell::NavContextStack>().top(),
+            Some(game_shell::NavContext::ModalDialog)
+        );
+    }
 
     fn has_trigger(spec: &PromptSpec, trigger: PromptTrigger, text: &str) -> bool {
         spec.actions
