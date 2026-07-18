@@ -34,6 +34,12 @@ enum DialogButton {
 #[derive(Resource, Default)]
 pub struct ProfileDialogFocus(pub usize);
 
+/// Set while a profile modal owns the frame's semantic navigation. A final
+/// system clears the shared message storage so background readers skipped by
+/// their modal run conditions cannot consume the action next frame.
+#[derive(Resource, Default)]
+struct DialogNavOwned(bool);
+
 #[derive(Component, Clone, Copy)]
 struct DialogBtnIndex(usize);
 
@@ -72,19 +78,30 @@ fn initial_focus(state: &ProfileDialogState) -> usize {
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<ProfileDialogFocus>()
+        .init_resource::<DialogNavOwned>()
         .add_systems(
             Update,
             (
                 sync_dialog.run_if(resource_changed::<ProfileDialogState>),
-                handle_name_dialog_input,
+                handle_name_dialog_input
+                    .after(game_shell::NavRouterSet)
+                    .after(super::EditorNavConsumerSet),
                 // Chained: both dispatch through `dispatch_dialog_button` and
                 // take `ProfileDialogState`, so a same-frame keypress and click
                 // must resolve in a defined order. Ordered after
                 // `close_on_escape` so one Esc cannot both dismiss the dialog
                 // and close Customize.
-                (handle_dialog_keys, handle_dialog_buttons)
+                (
+                    handle_dialog_keys
+                        .after(game_shell::NavRouterSet)
+                        .after(super::EditorNavConsumerSet),
+                    handle_dialog_buttons,
+                )
                     .chain()
                     .after(super::ui::close_on_escape),
+                clear_owned_dialog_nav
+                    .after(handle_name_dialog_input)
+                    .after(handle_dialog_keys),
                 update_profile_dialog_focus_ring,
             )
                 .in_set(super::CommittedInputWriteSet)
@@ -428,8 +445,10 @@ fn spawn_corrupt_dialog(commands: &mut Commands, t: &dtx_ui::theme::Theme, messa
 #[allow(clippy::too_many_arguments)]
 fn handle_name_dialog_input(
     mut chars: MessageReader<KeyboardInput>,
+    mut nav: MessageReader<game_shell::NavAction>,
     keys: Res<ButtonInput<KeyCode>>,
     dialog_kind: Res<DialogKind>,
+    mut nav_owned: ResMut<DialogNavOwned>,
     mut dialog: ResMut<ProfileDialogState>,
     mut session: ResMut<CustomizeSession>,
     mut lane_draft: ResMut<LaneProfileDraft>,
@@ -440,14 +459,22 @@ fn handle_name_dialog_input(
 ) {
     if !matches!(*dialog, ProfileDialogState::Name { .. }) {
         chars.clear();
+        nav.clear();
         return;
     }
-    if keys.just_pressed(KeyCode::Escape) {
+    nav_owned.0 = true;
+    let mut semantic_back = false;
+    let mut semantic_confirm = false;
+    for action in nav.read() {
+        semantic_back |= action.verb == game_shell::SystemVerb::Back;
+        semantic_confirm |= action.verb == game_shell::SystemVerb::Confirm;
+    }
+    if keys.just_pressed(KeyCode::Escape) || semantic_back {
         *dialog = ProfileDialogState::Closed;
         chars.clear();
         return;
     }
-    if keys.just_pressed(KeyCode::Enter) {
+    if keys.just_pressed(KeyCode::Enter) || semantic_confirm {
         submit_name_dialog(
             &mut dialog,
             dialog_kind.0,
@@ -659,14 +686,15 @@ fn handle_dialog_buttons(
     );
 }
 
-/// ←/→/Enter/Esc for the button-row dialogs. Esc always activates the safe
-/// dismiss (row index 0); Enter activates the focused button through the
-/// exact same dispatcher as a click. Skips its opening frame (the keypress
+/// Semantic horizontal/Confirm/Back for the button-row dialogs. Back always
+/// activates the safe dismiss (row index 0); Confirm activates the focused
+/// button through the exact same dispatcher as a click. Skips its opening frame (the keypress
 /// that raised the dialog must not immediately act on it) and the Name
 /// dialog (own key handling).
 #[allow(clippy::too_many_arguments)]
 fn handle_dialog_keys(
-    keys: Res<ButtonInput<KeyCode>>,
+    mut nav: MessageReader<game_shell::NavAction>,
+    mut nav_owned: ResMut<DialogNavOwned>,
     dialog_kind: Res<DialogKind>,
     mut focus: ResMut<ProfileDialogFocus>,
     mut dialog: ResMut<ProfileDialogState>,
@@ -678,25 +706,29 @@ fn handle_dialog_keys(
     mut input_commits: MessageWriter<dtx_input::CommittedInputProfilesChanged>,
 ) {
     let buttons = dialog_buttons(&dialog);
-    if buttons.is_empty() || dialog.is_changed() {
+    if buttons.is_empty() {
+        nav.clear();
         return;
     }
-    let next = super::close_dialog::step_focus(
-        focus.0,
-        buttons.len(),
-        keys.just_pressed(KeyCode::ArrowLeft),
-        keys.just_pressed(KeyCode::ArrowRight),
-    );
-    if next != focus.0 {
-        focus.0 = next;
+    nav_owned.0 = true;
+    if dialog.is_changed() {
+        nav.clear();
+        return;
     }
-    let pressed = if keys.just_pressed(KeyCode::Escape) {
-        Some(buttons[0])
-    } else if keys.just_pressed(KeyCode::Enter) {
-        buttons.get(focus.0.min(buttons.len() - 1)).copied()
-    } else {
-        None
-    };
+    let mut pressed = None;
+    for action in nav.read() {
+        if let Some(delta) = super::keyboard_nav::horizontal_delta(action.verb) {
+            focus.0 = super::close_dialog::step_focus(focus.0, buttons.len(), delta < 0, delta > 0);
+        } else {
+            match action.verb {
+                game_shell::SystemVerb::Back => pressed = Some(buttons[0]),
+                game_shell::SystemVerb::Confirm => {
+                    pressed = buttons.get(focus.0.min(buttons.len() - 1)).copied();
+                }
+                _ => {}
+            }
+        }
+    }
     if let Some(pressed) = pressed {
         dispatch_dialog_button(
             pressed,
@@ -709,6 +741,16 @@ fn handle_dialog_keys(
             &mut error,
             &mut input_commits,
         );
+    }
+}
+
+fn clear_owned_dialog_nav(
+    mut nav: ResMut<Messages<game_shell::NavAction>>,
+    mut owned: ResMut<DialogNavOwned>,
+) {
+    if owned.0 {
+        nav.clear();
+        owned.0 = false;
     }
 }
 
@@ -813,12 +855,13 @@ mod tests {
     }
 
     #[test]
-    fn escape_dismisses_confirm_delete_without_deleting() {
+    fn semantic_navigation_moves_focus_and_dismisses_without_deleting() {
         let mut app = App::new();
         app.add_message::<dtx_input::CommittedInputProfilesChanged>()
-            .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<game_shell::NavAction>()
             .init_resource::<DialogKind>()
             .init_resource::<ProfileDialogFocus>()
+            .init_resource::<DialogNavOwned>()
             .init_resource::<CustomizeSession>()
             .init_resource::<LaneProfileDraft>()
             .init_resource::<LiveBindings>()
@@ -829,14 +872,123 @@ mod tests {
             })
             .add_systems(Update, handle_dialog_keys);
         app.update(); // opening frame: is_changed skip
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::Escape);
+        app.world_mut().write_message(game_shell::NavAction {
+            verb: game_shell::SystemVerb::NavigateRight,
+            source: game_shell::InputSource::MidiKit,
+            coarse: false,
+            repeated: false,
+        });
+        app.update();
+        assert_eq!(app.world().resource::<ProfileDialogFocus>().0, 1);
+        app.world_mut().write_message(game_shell::NavAction {
+            verb: game_shell::SystemVerb::Back,
+            source: game_shell::InputSource::MidiKit,
+            coarse: false,
+            repeated: false,
+        });
         app.update();
         assert_eq!(
             *app.world().resource::<ProfileDialogState>(),
             ProfileDialogState::Closed,
-            "Esc = safe dismiss (CancelDelete path — no registry write)"
+            "Back = safe dismiss (CancelDelete path — no registry write)"
         );
+    }
+
+    #[test]
+    fn name_dialog_accepts_semantic_midi_back_while_owning_raw_keyboard() {
+        let mut app = App::new();
+        app.add_message::<KeyboardInput>()
+            .add_message::<game_shell::NavAction>()
+            .add_message::<dtx_input::CommittedInputProfilesChanged>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<DialogKind>()
+            .init_resource::<DialogNavOwned>()
+            .init_resource::<CustomizeSession>()
+            .init_resource::<LaneProfileDraft>()
+            .init_resource::<LiveBindings>()
+            .init_resource::<super::super::bindings_panel::BindingsRev>()
+            .init_resource::<ProfileUiErrorState>()
+            .insert_resource(profile_dialog::open_name_dialog(
+                NameAction::SaveAs,
+                "Desk".to_owned(),
+            ))
+            .add_systems(Update, handle_name_dialog_input);
+        app.update();
+        app.world_mut().write_message(game_shell::NavAction {
+            verb: game_shell::SystemVerb::Back,
+            source: game_shell::InputSource::MidiKit,
+            coarse: false,
+            repeated: false,
+        });
+        app.update();
+        assert_eq!(
+            *app.world().resource::<ProfileDialogState>(),
+            ProfileDialogState::Closed,
+        );
+
+        *app.world_mut().resource_mut::<ProfileDialogState>() =
+            profile_dialog::open_name_dialog(NameAction::SaveAs, "Desk".to_owned());
+        app.update();
+        app.world_mut().write_message(game_shell::NavAction {
+            verb: game_shell::SystemVerb::Confirm,
+            source: game_shell::InputSource::MidiKit,
+            coarse: false,
+            repeated: false,
+        });
+        app.update();
+        assert_eq!(
+            *app.world().resource::<ProfileDialogState>(),
+            ProfileDialogState::Closed,
+        );
+    }
+
+    #[test]
+    fn modal_dismiss_never_reaches_background_same_frame_or_next_frame() {
+        #[derive(Resource, Default)]
+        struct BackgroundActions(usize);
+        fn background(
+            mut nav: MessageReader<game_shell::NavAction>,
+            mut count: ResMut<BackgroundActions>,
+        ) {
+            count.0 += nav.read().count();
+        }
+
+        let mut app = App::new();
+        app.add_message::<dtx_input::CommittedInputProfilesChanged>()
+            .add_message::<game_shell::NavAction>()
+            .init_resource::<DialogKind>()
+            .init_resource::<ProfileDialogFocus>()
+            .init_resource::<DialogNavOwned>()
+            .init_resource::<CustomizeSession>()
+            .init_resource::<LaneProfileDraft>()
+            .init_resource::<LiveBindings>()
+            .init_resource::<super::super::bindings_panel::BindingsRev>()
+            .init_resource::<ProfileUiErrorState>()
+            .init_resource::<BackgroundActions>()
+            .insert_resource(ProfileDialogState::ConfirmDelete {
+                name: "Desk".to_owned(),
+            })
+            .add_systems(
+                Update,
+                background
+                    .in_set(super::super::EditorNavConsumerSet)
+                    .run_if(profile_dialog::profile_dialog_closed),
+            )
+            .add_systems(
+                Update,
+                handle_dialog_keys.after(super::super::EditorNavConsumerSet),
+            )
+            .add_systems(Update, clear_owned_dialog_nav.after(handle_dialog_keys));
+        app.update();
+        app.world_mut().write_message(game_shell::NavAction {
+            verb: game_shell::SystemVerb::Back,
+            source: game_shell::InputSource::MidiKit,
+            coarse: false,
+            repeated: false,
+        });
+        app.update();
+        assert_eq!(app.world().resource::<BackgroundActions>().0, 0);
+        app.update();
+        assert_eq!(app.world().resource::<BackgroundActions>().0, 0);
     }
 }

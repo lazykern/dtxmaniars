@@ -93,6 +93,8 @@ pub(super) fn plugin(app: &mut App) {
                 update_stepper_glyphs,
             )
                 .chain()
+                .in_set(super::EditorNavConsumerSet)
+                .after(game_shell::NavRouterSet)
                 .run_if(in_state(game_shell::AppState::Performance))
                 .run_if(super::editor_open)
                 // Keyboard/pad nav (incl. tab switching) is suppressed while a
@@ -333,55 +335,43 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_and_midi_envelopes_apply_exactly_one_horizontal_state_change() {
-        #[derive(Resource, Default)]
-        struct Position(i32);
-
-        fn apply(mut actions: MessageReader<NavAction>, mut position: ResMut<Position>) {
-            for action in actions.read() {
-                if let Some(delta) = horizontal_delta(action.verb) {
-                    position.0 += delta;
-                }
-            }
-        }
-
-        for source in [dtx_input::VerbSource::Keyboard, dtx_input::VerbSource::Midi] {
-            let mut app = App::new();
-            app.add_message::<dtx_input::SystemVerbHit>()
-                .init_resource::<ButtonInput<KeyCode>>()
-                .init_resource::<dtx_input::BindResolver>()
-                .init_resource::<dtx_input::RawInputOwned>()
-                .init_resource::<Position>()
-                .add_plugins(game_shell::navigation::plugin)
-                .add_systems(
-                    Update,
-                    dtx_input::keyboard::keyboard_system_verbs.before(game_shell::NavRouterSet),
-                )
-                .add_systems(Update, apply.after(game_shell::NavRouterSet));
-            app.world_mut()
-                .resource_mut::<game_shell::NavContextStack>()
-                .push(game_shell::NavContext::LayoutEditor);
-            if source == dtx_input::VerbSource::Midi {
-                app.world_mut()
-                    .resource_mut::<game_shell::navigation::NavGuard>()
-                    .force_ready(
-                        game_shell::NavContext::LayoutEditor,
-                        std::time::Instant::now(),
-                    );
-            }
-            if source == dtx_input::VerbSource::Keyboard {
-                app.world_mut()
-                    .resource_mut::<ButtonInput<KeyCode>>()
-                    .press(KeyCode::ArrowRight);
-            } else {
-                app.world_mut().write_message(dtx_input::SystemVerbHit {
-                    verb: SystemVerb::NavigateRight,
-                    source,
-                });
-            }
-            app.update();
-            assert_eq!(app.world().resource::<Position>().0, 1, "{source:?}");
-        }
+    fn configured_arrow_routes_to_real_editor_rail_exactly_once() {
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .insert_state(game_shell::AppState::Performance)
+            .add_message::<dtx_input::SystemVerbHit>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<dtx_input::BindResolver>()
+            .init_resource::<dtx_input::RawInputOwned>()
+            .init_resource::<crate::editor::controls_panel::ControlsFocus>()
+            .init_resource::<crate::editor::lanes_panel::LanesFocus>()
+            .init_resource::<crate::editor::drag::Selection>()
+            .init_resource::<crate::editor::tabs::ConfigDraft>()
+            .init_resource::<crate::editor::bindings_capture::CaptureState>()
+            .init_resource::<crate::editor::profile_dialog::ProfileDialogState>()
+            .init_resource::<crate::editor::profile_state::PendingCloseState>()
+            .insert_resource(crate::editor::EditorOpen(true))
+            .insert_resource(crate::editor::tabs::ActiveTab(CustomizeTab::Lanes))
+            .add_message::<crate::editor::EditorCloseRequest>()
+            .add_plugins(game_shell::navigation::plugin)
+            .add_systems(
+                Update,
+                dtx_input::keyboard::keyboard_system_verbs.before(game_shell::NavRouterSet),
+            )
+            .add_plugins(plugin);
+        app.world_mut()
+            .resource_mut::<game_shell::NavContextStack>()
+            .push(game_shell::NavContext::LayoutEditor);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ArrowRight);
+        app.update();
+        assert_eq!(
+            app.world().resource::<crate::editor::tabs::ActiveTab>().0,
+            CustomizeTab::Widgets,
+            "one action advances Lanes→Widgets; duplicate delivery would wrap to Lanes"
+        );
     }
 
     /// Mirrors the keyboard arm of `settings_nav_consumer` so the two-level

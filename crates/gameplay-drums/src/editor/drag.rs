@@ -113,6 +113,8 @@ pub fn plugin(app: &mut App) {
         (begin_gesture, update_gesture, nudge_selected_widget)
             .chain()
             .in_set(super::EditorGestureSet)
+            .in_set(super::EditorNavConsumerSet)
+            .after(game_shell::NavRouterSet)
             .run_if(super::editor_open)
             .run_if(super::widgets_tab_active)
             // Arrow-key nudge must not fire while a dialog owns ←/→.
@@ -123,6 +125,8 @@ pub fn plugin(app: &mut App) {
     app.add_systems(
         Update,
         cycle_widget_selection
+            .in_set(super::EditorNavConsumerSet)
+            .after(game_shell::NavRouterSet)
             .run_if(super::editor_open)
             .run_if(super::widgets_tab_active)
             .run_if(super::profile_dialog::profile_dialog_closed)
@@ -404,6 +408,65 @@ mod tests {
         assert_eq!(
             widget_nudge_delta(game_shell::SystemVerb::Increase, true),
             Vec2::new(8.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn configured_arrow_nudges_selected_widget_once_without_switching_tabs() {
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .insert_state(game_shell::AppState::Performance)
+            .add_message::<dtx_input::SystemVerbHit>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<dtx_input::BindResolver>()
+            .init_resource::<dtx_input::RawInputOwned>()
+            .init_resource::<super::super::controls_panel::ControlsFocus>()
+            .init_resource::<super::super::lanes_panel::LanesFocus>()
+            .init_resource::<super::super::tabs::ConfigDraft>()
+            .init_resource::<super::super::bindings_capture::CaptureState>()
+            .init_resource::<super::super::profile_dialog::ProfileDialogState>()
+            .init_resource::<super::super::profile_state::PendingCloseState>()
+            .init_resource::<super::super::picking::WidgetAabbs>()
+            .init_resource::<crate::layout::PlayfieldLayout>()
+            .init_resource::<WidgetLayouts>()
+            .insert_resource(super::super::EditorOpen(true))
+            .insert_resource(super::super::tabs::ActiveTab(
+                game_shell::CustomizeTab::Widgets,
+            ))
+            .insert_resource(Selection(Some(WidgetKind::Combo)))
+            .add_message::<super::super::EditorCloseRequest>()
+            .add_plugins(game_shell::navigation::plugin)
+            .add_systems(
+                Update,
+                dtx_input::keyboard::keyboard_system_verbs.before(game_shell::NavRouterSet),
+            )
+            .add_plugins(super::super::keyboard_nav::plugin)
+            .add_systems(
+                Update,
+                nudge_selected_widget.after(game_shell::NavRouterSet),
+            );
+        app.world_mut()
+            .resource_mut::<game_shell::NavContextStack>()
+            .push(game_shell::NavContext::LayoutEditor);
+        app.update();
+        let before = app
+            .world()
+            .resource::<WidgetLayouts>()
+            .get(WidgetKind::Combo)
+            .offset;
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ArrowRight);
+        app.update();
+        let after = app
+            .world()
+            .resource::<WidgetLayouts>()
+            .get(WidgetKind::Combo)
+            .offset;
+        assert_eq!(after, (before.0 + 1.0, before.1));
+        assert_eq!(
+            app.world().resource::<super::super::tabs::ActiveTab>().0,
+            game_shell::CustomizeTab::Widgets,
         );
     }
 

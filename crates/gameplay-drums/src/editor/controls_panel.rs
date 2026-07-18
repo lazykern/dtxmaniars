@@ -382,6 +382,8 @@ pub(super) fn plugin(app: &mut App) {
     app.add_systems(
         Update,
         controls_nav_consumer
+            .in_set(super::EditorNavConsumerSet)
+            .after(game_shell::NavRouterSet)
             .after(super::bindings_capture::capture_binding)
             .run_if(in_state(game_shell::AppState::Performance))
             .run_if(super::editor_open)

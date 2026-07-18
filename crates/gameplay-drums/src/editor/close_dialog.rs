@@ -17,9 +17,7 @@ struct CloseDialogButton(CloseDecision);
 
 /// Keyboard-focused button index in the close dialog's row
 /// (Cancel | Discard all | Save all). Reset to the layout's default focus
-/// whenever the guard is (re)armed. Esc stays with `resolve_pending_close`'s
-/// existing `close_decision_for_key` fallback (Cancel) — never double-handled
-/// here.
+/// whenever the guard is (re)armed. Semantic Back selects Cancel.
 #[derive(Resource, Default)]
 pub struct CloseDialogFocus(pub usize);
 
