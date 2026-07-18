@@ -5,6 +5,7 @@ use dtx_ui::widget::nav_legend::{
 };
 use dtx_ui::widget::stage_background::spawn_stage_background;
 use dtx_ui::{Theme, ThemeResource};
+use game_settings::model::{SettingsDeepLink, SettingsPage, SettingsTarget};
 use game_shell::{
     AppState, MouseIntent, NavAction, SystemVerb, TransitionRequest, despawn_stage,
     request_transition,
@@ -49,7 +50,79 @@ pub enum HomeCommand {
     None,
     Play,
     Settings,
+    OpenSettings(SettingsTarget),
     Exit,
+}
+
+/// One compact Home status and its stable Settings destination.
+#[derive(Component, Debug, Clone, PartialEq, Eq)]
+pub struct HomeReadinessRow {
+    pub label: &'static str,
+    pub status: String,
+    pub ready: bool,
+    pub target: SettingsTarget,
+}
+
+#[derive(Resource, Debug, Clone, Default)]
+struct HomeReadinessPanel(Vec<HomeReadinessRow>);
+
+/// Build the four non-blocking Home statuses in stable presentation order.
+pub fn home_readiness_rows(
+    readiness: &dtx_input::InputReadiness,
+    latency_adjusted: bool,
+    library_ready: bool,
+) -> Vec<HomeReadinessRow> {
+    let kit_ready = readiness.midi_gameplay == dtx_input::MidiGameplay::Ready
+        && readiness.throne == dtx_input::ThroneStatus::Ready;
+    let kit_status = match (&readiness.midi_gameplay, &readiness.throne) {
+        (dtx_input::MidiGameplay::Ready, dtx_input::ThroneStatus::Ready) => "Ready",
+        (dtx_input::MidiGameplay::NoDevice, _) => "No MIDI device",
+        (dtx_input::MidiGameplay::DeviceUnavailable, _) => "Device unavailable",
+        (dtx_input::MidiGameplay::NoProfileLanes, _) => "Gameplay lanes incomplete",
+        (_, dtx_input::ThroneStatus::Incomplete { .. }) => "Throne controls incomplete",
+        (_, dtx_input::ThroneStatus::NoMidi) => "Throne controls unavailable",
+    };
+    vec![
+        HomeReadinessRow {
+            label: "Controls",
+            status: if readiness.keyboard_ready {
+                "Keyboard ready"
+            } else {
+                "Keyboard unavailable"
+            }
+            .into(),
+            ready: readiness.keyboard_ready,
+            target: SettingsTarget::row(SettingsPage::Controls, "controls.profile"),
+        },
+        HomeReadinessRow {
+            label: "Kit",
+            status: kit_status.into(),
+            ready: kit_ready,
+            target: SettingsTarget::row(SettingsPage::Kit, "kit.port"),
+        },
+        HomeReadinessRow {
+            label: "Latency",
+            status: if latency_adjusted {
+                "Input offset adjusted"
+            } else {
+                "Default input offset"
+            }
+            .into(),
+            ready: true,
+            target: SettingsTarget::row(SettingsPage::Gameplay, "gameplay.input-offset"),
+        },
+        HomeReadinessRow {
+            label: "Library",
+            status: if library_ready {
+                "Charts available"
+            } else {
+                "No charts found"
+            }
+            .into(),
+            ready: library_ready,
+            target: SettingsTarget::row(SettingsPage::Library, "library.directory"),
+        },
+    ]
 }
 
 #[derive(Component)]
@@ -62,6 +135,9 @@ struct HomeMenuButton(HomeItem);
 struct HomeMenuLabel;
 
 #[derive(Component)]
+struct HomeReadinessButton(usize);
+
+#[derive(Component)]
 struct ExitDialogRoot;
 
 #[derive(Component)]
@@ -72,10 +148,12 @@ struct ExitDialogLabel;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<HomeState>()
+        .init_resource::<HomeReadinessPanel>()
+        .init_resource::<SettingsDeepLink>()
         .add_message::<HomeCommand>()
         .add_systems(
             OnEnter(AppState::Title),
-            (reset_home_state, spawn_home).chain(),
+            (reset_home_state, refresh_home_readiness, spawn_home).chain(),
         )
         .add_systems(OnExit(AppState::Title), despawn_stage::<HomeEntity>)
         .add_systems(
@@ -95,6 +173,20 @@ pub fn plugin(app: &mut App) {
 
 fn reset_home_state(mut state: ResMut<HomeState>) {
     *state = HomeState::default();
+}
+
+fn refresh_home_readiness(
+    readiness: Option<Res<dtx_input::InputReadiness>>,
+    song_db: Option<Res<dtx_library::SongDb>>,
+    mut panel: ResMut<HomeReadinessPanel>,
+) {
+    let fallback = dtx_input::InputReadiness::default();
+    let config = dtx_config::load(&dtx_config::default_path());
+    panel.0 = home_readiness_rows(
+        readiness.as_deref().unwrap_or(&fallback),
+        config.gameplay.input_offset_ms != 0,
+        song_db.as_deref().is_some_and(|db| !db.is_empty()),
+    );
 }
 
 fn home_prompt_spec() -> PromptSpec {
@@ -137,7 +229,7 @@ fn exit_dialog_prompt_spec() -> PromptSpec {
     ])
 }
 
-fn spawn_home(mut commands: Commands, theme: Res<ThemeResource>) {
+fn spawn_home(mut commands: Commands, theme: Res<ThemeResource>, panel: Res<HomeReadinessPanel>) {
     let t = theme.0;
     commands
         .spawn((
@@ -202,6 +294,72 @@ fn spawn_home(mut commands: Commands, theme: Res<ThemeResource>) {
                             TextColor(t.text_primary),
                         ));
                     });
+                }
+            });
+            root.spawn((
+                Node {
+                    width: Val::Px(460.0),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(6.0),
+                    padding: UiRect::all(Val::Px(10.0)),
+                    border: UiRect::all(Val::Px(1.0)),
+                    ..default()
+                },
+                BackgroundColor(t.stage_panel_bg.with_alpha(0.72)),
+                BorderColor::all(t.stage_panel_border),
+                UiTransform::default(),
+                EnterChoreo::slide(Vec2::new(0.0, 50.0), 150.0, 240.0),
+            ))
+            .with_children(|status_panel| {
+                for (index, row) in panel.0.iter().enumerate() {
+                    status_panel
+                        .spawn((
+                            Button,
+                            HomeReadinessButton(index),
+                            row.clone(),
+                            Node {
+                                width: Val::Percent(100.0),
+                                height: Val::Px(36.0),
+                                align_items: AlignItems::Center,
+                                column_gap: Val::Px(9.0),
+                                padding: UiRect::horizontal(Val::Px(9.0)),
+                                border: UiRect::all(Val::Px(1.0)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::NONE),
+                            BorderColor::all(Color::NONE),
+                            UiTransform::default(),
+                        ))
+                        .with_children(|link| {
+                            link.spawn((
+                                Node {
+                                    width: Val::Px(9.0),
+                                    height: Val::Px(9.0),
+                                    ..default()
+                                },
+                                BackgroundColor(if row.ready {
+                                    t.judgment_perfect
+                                } else {
+                                    t.select_yellow
+                                }),
+                            ));
+                            link.spawn((
+                                Text::new(format!("{} · {}", row.label, row.status)),
+                                Theme::font(14.0),
+                                dtx_ui::SemanticText(dtx_ui::TypographyRole::Body),
+                                TextColor(t.text_secondary),
+                                Node {
+                                    flex_grow: 1.0,
+                                    ..default()
+                                },
+                            ));
+                            link.spawn((
+                                Text::new("MANAGE"),
+                                Theme::font(13.0),
+                                dtx_ui::SemanticText(dtx_ui::TypographyRole::Hint),
+                                TextColor(t.select_yellow),
+                            ));
+                        });
                 }
             });
             root.spawn((
@@ -305,6 +463,7 @@ fn home_input(
     mut actions: MessageReader<NavAction>,
     mut state: ResMut<HomeState>,
     mut commands: MessageWriter<HomeCommand>,
+    panel: Res<HomeReadinessPanel>,
 ) {
     for action in actions.read() {
         let dialog_open = state.exit_dialog != ExitChoice::Closed;
@@ -319,7 +478,7 @@ fn home_input(
             _ => None,
         };
         if let Some(input) = input {
-            emit_home_command(state.apply(input), &mut commands);
+            emit_home_command(state.apply_with_readiness(input, &panel.0), &mut commands);
         }
     }
 }
@@ -330,6 +489,7 @@ fn home_pointer_input(
     mut mouse_intents: MessageWriter<MouseIntent>,
     menu: Query<(&Interaction, &HomeMenuButton), Changed<Interaction>>,
     dialog: Query<(&Interaction, &ExitDialogButton), Changed<Interaction>>,
+    readiness: Query<(&Interaction, &HomeReadinessButton, &HomeReadinessRow), Changed<Interaction>>,
 ) {
     let mut mouse_pressed = false;
     for (interaction, button) in &menu {
@@ -338,10 +498,23 @@ fn home_pointer_input(
         }
         if matches!(*interaction, Interaction::Hovered | Interaction::Pressed) {
             state.focused = button.0;
+            state.readiness_focused = None;
         }
         if *interaction == Interaction::Pressed {
             mouse_pressed = true;
             emit_home_command(state.apply(HomeInput::Confirm), &mut commands);
+        }
+    }
+    for (interaction, button, row) in &readiness {
+        if state.exit_dialog != ExitChoice::Closed {
+            continue;
+        }
+        if matches!(*interaction, Interaction::Hovered | Interaction::Pressed) {
+            state.readiness_focused = Some(button.0);
+        }
+        if *interaction == Interaction::Pressed {
+            mouse_pressed = true;
+            emit_home_command(HomeCommand::OpenSettings(row.target), &mut commands);
         }
     }
     for (interaction, button) in &dialog {
@@ -365,11 +538,23 @@ fn emit_home_command(command: HomeCommand, commands: &mut MessageWriter<HomeComm
 fn execute_home_commands(
     mut commands: MessageReader<HomeCommand>,
     mut requests: MessageWriter<TransitionRequest>,
+    mut deep_link: Option<ResMut<SettingsDeepLink>>,
 ) {
     for command in commands.read() {
         match command {
             HomeCommand::Play => request_transition(&mut requests, AppState::SongSelect),
-            HomeCommand::Settings => request_transition(&mut requests, AppState::Settings),
+            HomeCommand::Settings => {
+                if let Some(deep_link) = deep_link.as_deref_mut() {
+                    deep_link.take();
+                }
+                request_transition(&mut requests, AppState::Settings);
+            }
+            HomeCommand::OpenSettings(target) => {
+                if let Some(deep_link) = deep_link.as_deref_mut() {
+                    deep_link.request(*target);
+                }
+                request_transition(&mut requests, AppState::Settings);
+            }
             HomeCommand::Exit => request_transition(&mut requests, AppState::End),
             HomeCommand::None => {}
         }
@@ -398,13 +583,19 @@ fn render_home_state(
         ),
         Without<HomeMenuButton>,
     >,
+    mut readiness: Query<
+        (&HomeReadinessButton, &mut BorderColor, &mut BackgroundColor),
+        (Without<HomeMenuButton>, Without<ExitDialogButton>),
+    >,
 ) {
     if !state.is_changed() {
         return;
     }
     let t = theme.0;
     for (button, mut border, mut bg, mut transform) in &mut menu {
-        let focused = state.exit_dialog == ExitChoice::Closed && state.focused == button.0;
+        let focused = state.exit_dialog == ExitChoice::Closed
+            && state.readiness_focused.is_none()
+            && state.focused == button.0;
         border.set_all(if focused {
             t.select_yellow
         } else {
@@ -451,15 +642,72 @@ fn render_home_state(
             Vec2::ONE
         };
     }
+    for (button, mut border, mut bg) in &mut readiness {
+        let focused =
+            state.exit_dialog == ExitChoice::Closed && state.readiness_focused == Some(button.0);
+        border.set_all(if focused {
+            t.select_yellow
+        } else {
+            Color::NONE
+        });
+        bg.0 = if focused {
+            t.selection_highlight
+        } else {
+            Color::NONE
+        };
+    }
 }
 
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HomeState {
     pub focused: HomeItem,
     pub exit_dialog: ExitChoice,
+    pub readiness_focused: Option<usize>,
 }
 
 impl HomeState {
+    pub fn apply_with_readiness(
+        &mut self,
+        input: HomeInput,
+        rows: &[HomeReadinessRow],
+    ) -> HomeCommand {
+        if self.exit_dialog != ExitChoice::Closed || rows.is_empty() {
+            return self.apply(input);
+        }
+        match input {
+            HomeInput::Previous => match self.readiness_focused {
+                Some(0) => {
+                    self.readiness_focused = None;
+                    self.focused = HomeItem::Exit;
+                }
+                Some(index) => self.readiness_focused = Some(index - 1),
+                None if self.focused == HomeItem::Play => {
+                    self.readiness_focused = Some(rows.len() - 1);
+                }
+                None => self.focused = self.focused.step(-1),
+            },
+            HomeInput::Next => match self.readiness_focused {
+                Some(index) if index + 1 < rows.len() => {
+                    self.readiness_focused = Some(index + 1);
+                }
+                Some(_) => {
+                    self.readiness_focused = None;
+                    self.focused = HomeItem::Play;
+                }
+                None if self.focused == HomeItem::Exit => self.readiness_focused = Some(0),
+                None => self.focused = self.focused.step(1),
+            },
+            HomeInput::Confirm => {
+                if let Some(row) = self.readiness_focused.and_then(|index| rows.get(index)) {
+                    return HomeCommand::OpenSettings(row.target);
+                }
+                return self.apply(input);
+            }
+            HomeInput::Back => return self.apply(input),
+        }
+        HomeCommand::None
+    }
+
     pub fn apply(&mut self, input: HomeInput) -> HomeCommand {
         if self.exit_dialog != ExitChoice::Closed {
             match input {
@@ -500,6 +748,77 @@ mod tests {
     use dtx_ui::widget::nav_legend::{PromptSpec, PromptTrigger};
 
     use super::*;
+
+    #[test]
+    fn readiness_rows_never_remove_or_disable_play() {
+        let state = HomeState::default();
+        let readiness = dtx_input::InputReadiness {
+            keyboard_ready: true,
+            midi_gameplay: dtx_input::MidiGameplay::NoDevice,
+            throne: dtx_input::ThroneStatus::NoMidi,
+        };
+
+        let rows = home_readiness_rows(&readiness, false, false);
+
+        assert_eq!(HomeItem::ALL[0], HomeItem::Play);
+        assert_eq!(state.focused, HomeItem::Play);
+        assert!(rows.iter().any(|row| {
+            row.target
+                == game_settings::model::SettingsTarget::row(
+                    game_settings::model::SettingsPage::Kit,
+                    "kit.port",
+                )
+        }));
+    }
+
+    #[test]
+    fn complete_statuses_still_offer_manage_links() {
+        let readiness = dtx_input::InputReadiness {
+            keyboard_ready: true,
+            midi_gameplay: dtx_input::MidiGameplay::Ready,
+            throne: dtx_input::ThroneStatus::Ready,
+        };
+
+        let rows = home_readiness_rows(&readiness, true, true);
+
+        assert_eq!(rows.len(), 4);
+        assert!(rows.iter().all(|row| !row.label.is_empty()));
+        assert_eq!(
+            rows.iter().map(|row| row.target).collect::<Vec<_>>(),
+            [
+                game_settings::model::SettingsTarget::row(
+                    game_settings::model::SettingsPage::Controls,
+                    "controls.profile",
+                ),
+                game_settings::model::SettingsTarget::row(
+                    game_settings::model::SettingsPage::Kit,
+                    "kit.port",
+                ),
+                game_settings::model::SettingsTarget::row(
+                    game_settings::model::SettingsPage::Gameplay,
+                    "gameplay.input-offset",
+                ),
+                game_settings::model::SettingsTarget::row(
+                    game_settings::model::SettingsPage::Library,
+                    "library.directory",
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn semantic_navigation_can_activate_a_readiness_link() {
+        let readiness = dtx_input::InputReadiness::default();
+        let rows = home_readiness_rows(&readiness, false, false);
+        let mut state = HomeState::default();
+
+        state.apply_with_readiness(HomeInput::Previous, &rows);
+        assert_eq!(state.readiness_focused, Some(rows.len() - 1));
+        assert_eq!(
+            state.apply_with_readiness(HomeInput::Confirm, &rows),
+            HomeCommand::OpenSettings(rows[rows.len() - 1].target),
+        );
+    }
 
     fn advertises(spec: &PromptSpec, verb: SystemVerb, text: &str) -> bool {
         spec.actions.iter().any(|action| {
@@ -588,6 +907,10 @@ mod tests {
         let mut world = World::new();
         world.init_resource::<Messages<HomeCommand>>();
         world.init_resource::<Messages<TransitionRequest>>();
+        world.insert_resource(SettingsDeepLink(Some(SettingsTarget::row(
+            SettingsPage::Kit,
+            "kit.port",
+        ))));
         world.init_resource::<dtx_library::SongDb>();
         world.insert_resource(game_shell::EditorSession(false));
         world.insert_resource(game_shell::PendingCustomizeTab(None));
@@ -606,6 +929,7 @@ mod tests {
             .map(|request| request.0)
             .collect::<Vec<_>>();
         assert_eq!(requests, vec![AppState::Settings]);
+        assert_eq!(world.resource::<SettingsDeepLink>().0, None);
         assert!(!world.resource::<game_shell::EditorSession>().0);
         assert_eq!(world.resource::<game_shell::PendingCustomizeTab>().0, None);
         assert_eq!(world.resource::<game_shell::SelectedSong>().0, None);
@@ -656,6 +980,51 @@ mod tests {
                 .drain()
                 .collect::<Vec<_>>(),
             vec![HomeCommand::Play],
+        );
+    }
+
+    #[test]
+    fn readiness_pointer_press_requests_exact_deep_link_and_settings_transition() {
+        let mut world = World::new();
+        world.init_resource::<HomeState>();
+        world.init_resource::<SettingsDeepLink>();
+        world.init_resource::<Messages<HomeCommand>>();
+        world.init_resource::<Messages<TransitionRequest>>();
+        world.init_resource::<Messages<MouseIntent>>();
+        let target = SettingsTarget::row(SettingsPage::Kit, "kit.port");
+        world.spawn((
+            Interaction::Pressed,
+            HomeReadinessButton(0),
+            HomeReadinessRow {
+                label: "Kit",
+                status: "No MIDI device".into(),
+                ready: false,
+                target,
+            },
+        ));
+
+        world
+            .run_system_once(home_pointer_input)
+            .expect("readiness pointer input runs");
+        world
+            .run_system_once(execute_home_commands)
+            .expect("readiness command executes");
+
+        assert_eq!(world.resource::<SettingsDeepLink>().0, Some(target));
+        assert_eq!(
+            world
+                .resource_mut::<Messages<TransitionRequest>>()
+                .drain()
+                .map(|request| request.0)
+                .collect::<Vec<_>>(),
+            [AppState::Settings]
+        );
+        assert_eq!(
+            world
+                .resource_mut::<Messages<MouseIntent>>()
+                .drain()
+                .count(),
+            1
         );
     }
 

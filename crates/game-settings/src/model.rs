@@ -207,6 +207,18 @@ impl SettingsTarget {
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SettingsDeepLink(pub Option<SettingsTarget>);
 
+impl SettingsDeepLink {
+    /// Replace any pending cross-screen destination with the latest request.
+    pub fn request(&mut self, target: SettingsTarget) {
+        self.0 = Some(target);
+    }
+
+    /// Consume the pending destination exactly once on Settings entry.
+    pub fn take(&mut self) -> Option<SettingsTarget> {
+        self.0.take()
+    }
+}
+
 /// Resolve a target by stable ID, falling back to the first enabled row.
 pub fn resolve_target(target: SettingsTarget, rows: &[SettingsRow]) -> Option<RowId> {
     target
@@ -337,5 +349,16 @@ mod tests {
     #[test]
     fn deep_link_defaults_to_no_pending_target() {
         assert_eq!(SettingsDeepLink::default().0, None);
+    }
+
+    #[test]
+    fn deep_link_request_is_consumed_once() {
+        let target = SettingsTarget::row(SettingsPage::Kit, "kit.port");
+        let mut link = SettingsDeepLink::default();
+
+        link.request(target);
+
+        assert_eq!(link.take(), Some(target));
+        assert_eq!(link.take(), None);
     }
 }

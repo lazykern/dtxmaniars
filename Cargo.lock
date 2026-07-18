@@ -3178,6 +3178,7 @@ dependencies = [
  "dtx-library",
  "dtx-scoring",
  "dtx-ui",
+ "game-settings",
  "game-shell",
  "gameplay-drums",
 ]
