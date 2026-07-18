@@ -34,6 +34,8 @@ pub fn plugin(app: &mut App) {
             close_on_escape
                 .run_if(super::editor_open)
                 .run_if(not(super::bindings_capture::capture_active))
+                .after(super::EditorNavConsumerSet)
+                .after(game_shell::NavRouterSet)
                 // Esc while the Lanes detail card is focused backs out one
                 // level (lanes_nav_consumer, ordered after this) instead of
                 // closing the surface.

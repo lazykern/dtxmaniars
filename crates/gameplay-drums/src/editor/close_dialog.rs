@@ -21,6 +21,12 @@ struct CloseDialogButton(CloseDecision);
 #[derive(Resource, Default)]
 pub struct CloseDialogFocus(pub usize);
 
+/// Set while the dirty-close guard owns this frame's semantic navigation.
+/// The final drain prevents actions retained by gated background readers from
+/// replaying after the guard opens or closes.
+#[derive(Resource, Default)]
+struct DirtyCloseNavOwned(bool);
+
 #[derive(Component, Clone, Copy)]
 struct CloseDialogBtnIndex(usize);
 
@@ -48,12 +54,20 @@ pub(super) fn step_focus(focus: usize, len: usize, left: bool, right: bool) -> u
 pub fn plugin(app: &mut App) {
     app.add_message::<CloseDecisionRequest>()
         .init_resource::<CloseDialogFocus>()
+        .init_resource::<DirtyCloseNavOwned>()
         .add_systems(
             Update,
             (
                 sync_dialog.run_if(resource_changed::<PendingCloseState>),
-                close_dialog_keys.before(super::resolve_pending_close),
+                close_dialog_keys
+                    .after(game_shell::NavRouterSet)
+                    .after(super::EditorNavConsumerSet)
+                    .after(super::ui::close_on_escape)
+                    .before(super::resolve_pending_close),
                 handle_buttons.before(super::resolve_pending_close),
+                clear_owned_dirty_close_nav
+                    .after(close_dialog_keys)
+                    .after(super::resolve_pending_close),
                 update_close_dialog_focus_ring,
             )
                 .run_if(in_state(game_shell::AppState::Performance)),
@@ -221,11 +235,18 @@ fn handle_buttons(
 fn close_dialog_keys(
     mut nav: MessageReader<game_shell::NavAction>,
     pending: Res<PendingCloseState>,
+    mut nav_owned: ResMut<DirtyCloseNavOwned>,
     mut focus: ResMut<CloseDialogFocus>,
     mut requests: MessageWriter<CloseDecisionRequest>,
 ) {
-    if !matches!(*pending, PendingCloseState::Pending(_)) || pending.is_changed() {
-        // Closed, or armed this frame (the arming Esc/Enter must not resolve it).
+    if !matches!(*pending, PendingCloseState::Pending(_)) {
+        return;
+    }
+    nav_owned.0 = true;
+    if pending.is_changed() {
+        // Armed this frame: consume the action that raised the guard without
+        // allowing it to resolve the newly opened dialog.
+        nav.clear();
         return;
     }
     let mut nav_left = false;
@@ -257,6 +278,16 @@ fn close_dialog_keys(
     }
 }
 
+fn clear_owned_dirty_close_nav(
+    mut nav: ResMut<Messages<game_shell::NavAction>>,
+    mut owned: ResMut<DirtyCloseNavOwned>,
+) {
+    if owned.0 {
+        nav.clear();
+        owned.0 = false;
+    }
+}
+
 /// FOCUS_RING outline on the focused button, in addition to the existing
 /// default/destructive coloring. Hover never moves keyboard focus.
 fn update_close_dialog_focus_ring(
@@ -280,6 +311,176 @@ mod tests {
 
     use super::*;
     use crate::editor::profile_state::{CloseIntent, PendingClose, ProfileKind};
+
+    fn dirty_close_test_app() -> App {
+        let mut draft = crate::editor::tabs::ConfigDraft::default();
+        draft.0.gameplay.scroll_speed += 0.5;
+
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .insert_state(game_shell::AppState::Performance)
+            .add_message::<dtx_input::SystemVerbHit>()
+            .add_message::<crate::editor::EditorCloseRequest>()
+            .add_message::<game_shell::TransitionRequest>()
+            .add_message::<CloseDecisionRequest>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<dtx_input::BindResolver>()
+            .init_resource::<dtx_input::RawInputOwned>()
+            .init_resource::<crate::editor::controls_panel::ControlsFocus>()
+            .init_resource::<crate::editor::lanes_panel::LanesFocus>()
+            .init_resource::<crate::editor::drag::Selection>()
+            .init_resource::<crate::editor::tabs::SavedConfigDraft>()
+            .insert_resource(draft)
+            .init_resource::<crate::editor::bindings_capture::CaptureState>()
+            .init_resource::<crate::editor::profile_dialog::ProfileDialogState>()
+            .init_resource::<crate::editor::profile_state::PendingCloseState>()
+            .init_resource::<crate::editor::profile_state::CustomizeSession>()
+            .init_resource::<crate::editor::calibration::CalibrationState>()
+            .init_resource::<crate::editor::PrevAutoplay>()
+            .init_resource::<crate::autoplay::AutoplayEnabled>()
+            .init_resource::<game_shell::EditorSession>()
+            .init_resource::<game_shell::EditorReturnTo>()
+            .init_resource::<crate::orchestrator::DrumsStageCompletion>()
+            .init_resource::<CloseDialogFocus>()
+            .init_resource::<DirtyCloseNavOwned>()
+            .insert_resource(crate::editor::EditorOpen(true))
+            .insert_resource(crate::editor::tabs::ActiveTab(
+                game_shell::CustomizeTab::Gameplay,
+            ))
+            .add_plugins(game_shell::navigation::plugin)
+            .add_systems(
+                Update,
+                dtx_input::keyboard::keyboard_system_verbs.before(game_shell::NavRouterSet),
+            )
+            .add_plugins(crate::editor::keyboard_nav::plugin)
+            .add_systems(
+                Update,
+                crate::editor::ui::close_on_escape
+                    .after(crate::editor::EditorNavConsumerSet)
+                    .after(game_shell::NavRouterSet),
+            )
+            .add_systems(
+                Update,
+                close_dialog_keys.after(crate::editor::ui::close_on_escape),
+            )
+            .add_systems(Update, clear_owned_dirty_close_nav.after(close_dialog_keys));
+        app.world_mut()
+            .resource_mut::<game_shell::NavContextStack>()
+            .push(game_shell::NavContext::LayoutEditor);
+        app.update();
+        app
+    }
+
+    #[test]
+    fn configured_back_opens_dirty_guard_without_replaying_as_cancel() {
+        let mut app = dirty_close_test_app();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Escape);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .clear();
+        assert!(matches!(
+            *app.world()
+                .resource::<crate::editor::profile_state::PendingCloseState>(),
+            crate::editor::profile_state::PendingCloseState::Pending(_)
+        ));
+
+        app.update();
+
+        assert!(matches!(
+            *app.world()
+                .resource::<crate::editor::profile_state::PendingCloseState>(),
+            crate::editor::profile_state::PendingCloseState::Pending(_)
+        ));
+        assert_eq!(
+            app.world()
+                .resource::<Messages<CloseDecisionRequest>>()
+                .iter_current_update_messages()
+                .count(),
+            0,
+            "the opening Back must not replay into the newly armed guard"
+        );
+    }
+
+    #[test]
+    fn dirty_guard_dismissal_does_not_replay_to_background_next_frame() {
+        #[derive(Resource, Default)]
+        struct BackgroundBacks(usize);
+
+        fn background(
+            mut nav: MessageReader<game_shell::NavAction>,
+            mut backs: ResMut<BackgroundBacks>,
+        ) {
+            backs.0 += nav
+                .read()
+                .filter(|action| action.verb == game_shell::SystemVerb::Back)
+                .count();
+        }
+
+        fn resolve_cancel(
+            mut requests: MessageReader<CloseDecisionRequest>,
+            mut pending: ResMut<PendingCloseState>,
+        ) {
+            if requests
+                .read()
+                .any(|request| request.0 == CloseDecision::Cancel)
+            {
+                *pending = PendingCloseState::None;
+            }
+        }
+
+        let mut app = App::new();
+        app.add_message::<game_shell::NavAction>()
+            .add_message::<CloseDecisionRequest>()
+            .init_resource::<CloseDialogFocus>()
+            .init_resource::<DirtyCloseNavOwned>()
+            .init_resource::<BackgroundBacks>()
+            .insert_resource(PendingCloseState::Pending(PendingClose {
+                intent: CloseIntent::Customize,
+                dirty: vec![ProfileKind::Midi],
+            }))
+            .add_systems(
+                Update,
+                background.run_if(crate::editor::profile_state::pending_close_none),
+            )
+            .add_systems(Update, (close_dialog_keys, resolve_cancel).chain())
+            .add_systems(Update, clear_owned_dirty_close_nav.after(resolve_cancel));
+        app.update();
+        app.world_mut().write_message(game_shell::NavAction {
+            verb: game_shell::SystemVerb::Back,
+            source: game_shell::InputSource::MidiKit,
+            coarse: false,
+            repeated: false,
+        });
+        app.update();
+        assert!(matches!(
+            *app.world().resource::<PendingCloseState>(),
+            PendingCloseState::None
+        ));
+
+        app.update();
+
+        assert_eq!(
+            app.world().resource::<BackgroundBacks>().0,
+            0,
+            "the modal-owned dismissal Back must not replay to the background"
+        );
+
+        app.world_mut().write_message(game_shell::NavAction {
+            verb: game_shell::SystemVerb::Back,
+            source: game_shell::InputSource::MidiKit,
+            coarse: false,
+            repeated: false,
+        });
+        app.update();
+        assert_eq!(
+            app.world().resource::<BackgroundBacks>().0,
+            1,
+            "a later action after the modal lifetime must remain deliverable"
+        );
+    }
 
     #[test]
     fn pending_midi_close_spawns_three_decision_buttons() {
@@ -330,6 +531,7 @@ mod tests {
     fn arrows_move_focus_and_enter_dispatches_focused_decision() {
         let mut app = App::new();
         app.init_resource::<CloseDialogFocus>()
+            .init_resource::<DirtyCloseNavOwned>()
             .insert_resource(PendingCloseState::Pending(PendingClose {
                 intent: CloseIntent::Customize,
                 dirty: vec![ProfileKind::Midi],
