@@ -259,7 +259,9 @@ pub fn plugin(app: &mut App) {
                 poll_chart_parse,
                 wait_for_audio.after(poll_chart_parse),
                 update_status_text.after(wait_for_audio),
-                advance_when_loaded.after(update_status_text),
+                advance_when_loaded
+                    .after(update_status_text)
+                    .after(watch_cancel_key),
             )
                 .run_if(in_state(AppState::SongLoading)),
         );
@@ -901,7 +903,11 @@ fn advance_when_loaded(
     if gate.0 {
         return;
     }
-    if cancel.0 && !matches!(*phase, LoadPhase::Ready | LoadPhase::Failed) {
+    if cancel.0 {
+        let target = aborted_load_target(&mut session, &mut pending, &mut return_to);
+        info!(?target, "SongLoading: load cancelled, returning to origin");
+        request_transition(&mut requests, target);
+        gate.0 = true;
         return;
     }
     if diagnostics
@@ -912,14 +918,7 @@ fn advance_when_loaded(
     }
     match *phase {
         LoadPhase::Failed => {
-            let target = if *return_to == EditorReturnTo::Settings {
-                session.0 = false;
-                pending.0 = None;
-                *return_to = EditorReturnTo::Legacy;
-                AppState::Settings
-            } else {
-                AppState::SongSelect
-            };
+            let target = aborted_load_target(&mut session, &mut pending, &mut return_to);
             warn!(?target, "SongLoading: load failed, returning to origin");
             request_transition(&mut requests, target);
             gate.0 = true;
@@ -929,6 +928,21 @@ fn advance_when_loaded(
             gate.0 = true;
         }
         _ => {}
+    }
+}
+
+fn aborted_load_target(
+    session: &mut EditorSession,
+    pending: &mut PendingCustomizeTab,
+    return_to: &mut EditorReturnTo,
+) -> AppState {
+    if *return_to == EditorReturnTo::Settings {
+        session.0 = false;
+        pending.0 = None;
+        *return_to = EditorReturnTo::Legacy;
+        AppState::Settings
+    } else {
+        AppState::SongSelect
     }
 }
 
@@ -957,7 +971,9 @@ mod tests {
     //! Pure logic tests for SongLoading state machine.
 
     use bevy::ecs::system::RunSystemOnce;
-    use game_shell::{CustomizeTab, EditorReturnTo, EditorSession, PendingCustomizeTab};
+    use game_shell::{
+        CustomizeTab, EditorReturnTo, EditorSession, InputSource, PendingCustomizeTab,
+    };
 
     use super::*;
 
@@ -1075,16 +1091,37 @@ mod tests {
 
     #[test]
     fn settings_editor_load_cancellation_clears_handoff_and_returns_to_settings() {
-        let mut world = failed_load_world(true, EditorReturnTo::Settings);
-
-        world
-            .run_system_once(advance_when_loaded)
-            .expect("loading advance runs");
+        let mut world = run_scheduled_cancel(
+            LoadPhase::LoadingAudio,
+            true,
+            Some(CustomizeTab::Widgets),
+            EditorReturnTo::Settings,
+        );
 
         assert_eq!(transition_targets(&mut world), vec![AppState::Settings]);
         assert!(!world.resource::<EditorSession>().0);
         assert_eq!(world.resource::<PendingCustomizeTab>().0, None);
         assert_eq!(*world.resource::<EditorReturnTo>(), EditorReturnTo::Legacy);
+    }
+
+    #[test]
+    fn legacy_and_normal_cancellation_return_to_song_select_from_active_phases() {
+        let cases = [
+            (LoadPhase::Parsing, true, Some(CustomizeTab::Gameplay)),
+            (LoadPhase::LoadingAudio, false, None),
+        ];
+
+        for (phase, session, pending) in cases {
+            let mut world = run_scheduled_cancel(phase, session, pending, EditorReturnTo::Legacy);
+            assert_eq!(
+                transition_targets(&mut world),
+                vec![AppState::SongSelect],
+                "cancel target for {phase:?}"
+            );
+            assert_eq!(world.resource::<EditorSession>().0, session);
+            assert_eq!(world.resource::<PendingCustomizeTab>().0, pending);
+            assert_eq!(*world.resource::<EditorReturnTo>(), EditorReturnTo::Legacy);
+        }
     }
 
     #[test]
@@ -1105,16 +1142,52 @@ mod tests {
     }
 
     fn failed_load_world(cancelled: bool, return_to: EditorReturnTo) -> World {
+        load_world(
+            LoadPhase::Failed,
+            cancelled,
+            true,
+            Some(CustomizeTab::Widgets),
+            return_to,
+        )
+    }
+
+    fn run_scheduled_cancel(
+        phase: LoadPhase,
+        session: bool,
+        pending: Option<CustomizeTab>,
+        return_to: EditorReturnTo,
+    ) -> World {
+        let mut world = load_world(phase, false, session, pending, return_to);
+        world.write_message(NavAction {
+            verb: SystemVerb::Back,
+            source: InputSource::Keyboard,
+            coarse: false,
+            repeated: false,
+        });
+        let mut schedule = Schedule::default();
+        schedule.add_systems((watch_cancel_key, advance_when_loaded).chain());
+        schedule.run(&mut world);
+        world
+    }
+
+    fn load_world(
+        phase: LoadPhase,
+        cancelled: bool,
+        session: bool,
+        pending: Option<CustomizeTab>,
+        return_to: EditorReturnTo,
+    ) -> World {
         use bevy::ecs::message::Messages;
 
         let mut world = World::new();
         world.init_resource::<Messages<TransitionRequest>>();
-        world.insert_resource(LoadPhase::Failed);
+        world.init_resource::<Messages<NavAction>>();
+        world.insert_resource(phase);
         world.insert_resource(CancelRequested(cancelled));
         world.insert_resource(LoadingAdvanceGate(false));
         world.insert_resource(LoadDiagnostics::default());
-        world.insert_resource(EditorSession(true));
-        world.insert_resource(PendingCustomizeTab(Some(CustomizeTab::Widgets)));
+        world.insert_resource(EditorSession(session));
+        world.insert_resource(PendingCustomizeTab(pending));
         world.insert_resource(return_to);
         world
     }
