@@ -256,7 +256,7 @@ pub fn plugin(app: &mut App) {
             Update,
             (
                 watch_cancel_key.after(game_shell::NavRouterSet),
-                poll_chart_parse,
+                poll_chart_parse.after(watch_cancel_key),
                 wait_for_audio.after(poll_chart_parse),
                 update_status_text.after(wait_for_audio),
                 advance_when_loaded
@@ -750,9 +750,9 @@ fn spawn_loading(
 
 /// Watch for a cancel during load: `SystemVerb::Back` as a `NavAction` — the
 /// router delivers keyboard Esc, the pad mapper delivers kit SD while
-/// `NavContext::SongLoading` is active. On cancel, mark the load; the next
-/// `poll_chart_parse` tick sees the flag and fails fast, and
-/// `advance_when_loaded` routes back to SongSelect.
+/// `NavContext::SongLoading` is active. Cancellation is collected before
+/// parse/audio advancement, and
+/// `advance_when_loaded` routes back to the launch origin.
 fn watch_cancel_key(
     mut actions: MessageReader<NavAction>,
     mut cancel: ResMut<CancelRequested>,
@@ -762,10 +762,7 @@ fn watch_cancel_key(
         actions.clear();
         return;
     }
-    if matches!(
-        *phase,
-        LoadPhase::Idle | LoadPhase::Ready | LoadPhase::Failed
-    ) {
+    if *phase == LoadPhase::Idle {
         actions.clear();
         return;
     }
@@ -1102,6 +1099,30 @@ mod tests {
         assert!(!world.resource::<EditorSession>().0);
         assert_eq!(world.resource::<PendingCustomizeTab>().0, None);
         assert_eq!(*world.resource::<EditorReturnTo>(), EditorReturnTo::Legacy);
+        assert_eq!(*world.resource::<LoadPhase>(), LoadPhase::Ready);
+        assert_eq!(world.resource::<LoadingProgress>().0, 1.0);
+    }
+
+    #[test]
+    fn ready_warning_hold_can_be_cancelled_back_to_settings() {
+        let mut world = run_held_cancel(LoadPhase::Ready, EditorReturnTo::Settings);
+
+        assert_eq!(transition_targets(&mut world), vec![AppState::Settings]);
+        assert!(!world.resource::<EditorSession>().0);
+        assert_eq!(world.resource::<PendingCustomizeTab>().0, None);
+        assert_eq!(*world.resource::<EditorReturnTo>(), EditorReturnTo::Legacy);
+    }
+
+    #[test]
+    fn failed_diagnostic_hold_can_be_cancelled_back_to_song_select() {
+        let mut world = run_held_cancel(LoadPhase::Failed, EditorReturnTo::Legacy);
+
+        assert_eq!(transition_targets(&mut world), vec![AppState::SongSelect]);
+        assert!(world.resource::<EditorSession>().0);
+        assert_eq!(
+            world.resource::<PendingCustomizeTab>().0,
+            Some(CustomizeTab::Widgets)
+        );
     }
 
     #[test]
@@ -1165,7 +1186,37 @@ mod tests {
             repeated: false,
         });
         let mut schedule = Schedule::default();
-        schedule.add_systems((watch_cancel_key, advance_when_loaded).chain());
+        schedule.add_systems(
+            (
+                watch_cancel_key,
+                wait_for_audio.after(watch_cancel_key),
+                advance_when_loaded.after(wait_for_audio),
+            )
+                .chain(),
+        );
+        schedule.run(&mut world);
+        world
+    }
+
+    fn run_held_cancel(phase: LoadPhase, return_to: EditorReturnTo) -> World {
+        let mut world = load_world(phase, false, true, Some(CustomizeTab::Widgets), return_to);
+        world.resource_mut::<LoadDiagnostics>().advance_not_before =
+            Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+        world.write_message(NavAction {
+            verb: SystemVerb::Back,
+            source: InputSource::Keyboard,
+            coarse: false,
+            repeated: false,
+        });
+        let mut schedule = Schedule::default();
+        schedule.add_systems(
+            (
+                watch_cancel_key,
+                wait_for_audio.after(watch_cancel_key),
+                advance_when_loaded.after(wait_for_audio),
+            )
+                .chain(),
+        );
         schedule.run(&mut world);
         world
     }
@@ -1180,11 +1231,16 @@ mod tests {
         use bevy::ecs::message::Messages;
 
         let mut world = World::new();
+        let mut asset_app = App::new();
+        asset_app.add_plugins(bevy::asset::AssetPlugin::default());
+        world.insert_resource(asset_app.world().resource::<AssetServer>().clone());
         world.init_resource::<Messages<TransitionRequest>>();
         world.init_resource::<Messages<NavAction>>();
         world.insert_resource(phase);
         world.insert_resource(CancelRequested(cancelled));
         world.insert_resource(LoadingAdvanceGate(false));
+        world.insert_resource(RequiredAudio::default());
+        world.insert_resource(LoadingProgress::default());
         world.insert_resource(LoadDiagnostics::default());
         world.insert_resource(EditorSession(session));
         world.insert_resource(PendingCustomizeTab(pending));
@@ -1237,8 +1293,8 @@ mod tests {
     }
 
     #[test]
-    fn pad_back_after_load_finished_does_not_cancel() {
-        assert!(!run_cancel_watch(Some(SystemVerb::Back), LoadPhase::Ready));
+    fn pad_back_during_ready_hold_cancels() {
+        assert!(run_cancel_watch(Some(SystemVerb::Back), LoadPhase::Ready));
     }
 
     /// Drive `watch_cancel_key` once with an optional pad action queued.
