@@ -272,6 +272,7 @@ pub(super) fn close_on_escape(
     prev: Res<super::PrevAutoplay>,
     mut autoplay: ResMut<crate::autoplay::AutoplayEnabled>,
     mut session: ResMut<game_shell::EditorSession>,
+    mut return_to: ResMut<game_shell::EditorReturnTo>,
     mut requests: MessageWriter<game_shell::TransitionRequest>,
     calib: Res<super::calibration::CalibrationState>,
     profile_session: Res<super::profile_state::CustomizeSession>,
@@ -313,12 +314,14 @@ pub(super) fn close_on_escape(
                     *pending = super::profile_state::PendingCloseState::Pending(close);
                 }
                 super::profile_state::CloseRequestOutcome::Proceed => {
-                    open.0 = false;
-                    autoplay.0 = prev.0;
-                    if session.0 {
-                        session.0 = false;
-                        game_shell::request_transition(&mut requests, game_shell::AppState::Title);
-                    }
+                    super::session::finish_editor_session(
+                        &mut open,
+                        &mut autoplay,
+                        *prev,
+                        &mut session,
+                        &mut return_to,
+                        &mut requests,
+                    );
                 }
             }
         }

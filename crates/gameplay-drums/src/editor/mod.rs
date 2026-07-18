@@ -231,7 +231,10 @@ fn close_editor_on_exit(
     mut gesture: ResMut<drag::ActiveGesture>,
     mut hovered: ResMut<picking::Hovered>,
     mut selection: ResMut<drag::Selection>,
-    mut session: ResMut<game_shell::EditorSession>,
+    mut shell: (
+        ResMut<game_shell::EditorSession>,
+        ResMut<game_shell::EditorReturnTo>,
+    ),
     layouts: Res<crate::widget_layout::WidgetLayouts>,
     profile_session: Res<profile_state::CustomizeSession>,
     mut config: (
@@ -262,9 +265,8 @@ fn close_editor_on_exit(
             *config.2 = dtx_ui::AccessibilityPolicy::from(&config.0 .0.accessibility);
         }
         perf_draft.sync_from_editor(&config.0 .0, show_perf_info.0);
-        autoplay.0 = prev.0;
-        open.0 = false;
     }
+    session::cleanup_forced_exit(&mut open, &mut autoplay, *prev, &mut shell.0, &mut shell.1);
     gesture.0 = drag::Gesture::None;
     hovered.0 = None;
     selection.0 = None;
@@ -276,9 +278,6 @@ fn close_editor_on_exit(
     // binding. Reset both the state and its mouse inlet here.
     *capture = bindings_capture::CaptureState::Idle;
     mouse_arrived.0 = None;
-    // Covers non-Esc exits (song ended, forced transition): a stale session
-    // flag would make the next Performance force-open the editor.
-    session.0 = false;
 }
 
 /// Mirror the transitional edit surfaces into the profile session so dirty
@@ -626,6 +625,7 @@ fn resolve_pending_close(
     prev: Res<PrevAutoplay>,
     mut autoplay: ResMut<crate::autoplay::AutoplayEnabled>,
     mut editor_session: ResMut<game_shell::EditorSession>,
+    mut return_to: ResMut<game_shell::EditorReturnTo>,
     mut requests: MessageWriter<game_shell::TransitionRequest>,
     mut saved_config: ResMut<tabs::SavedConfigDraft>,
     mut config_draft: ResMut<tabs::ConfigDraft>,
@@ -687,26 +687,19 @@ fn resolve_pending_close(
     {
         tabs::discard_config_draft(&saved_config, &mut config_draft, &mut accessibility_policy);
     }
-    match profile_state::reduce_close_decision(&close, decision, &mut session.0, &save_results) {
-        profile_state::CloseOutcome::Cancelled => {
-            *pending = profile_state::PendingCloseState::None;
-        }
-        profile_state::CloseOutcome::Close(_) => {
-            *pending = profile_state::PendingCloseState::None;
-            open.0 = false;
-            autoplay.0 = prev.0;
-            if editor_session.0 {
-                editor_session.0 = false;
-                game_shell::request_transition(&mut requests, game_shell::AppState::Title);
-            }
-        }
-        profile_state::CloseOutcome::StayOpen { failed } => {
-            *pending = profile_state::PendingCloseState::Pending(profile_state::PendingClose {
-                intent: close.intent,
-                dirty: failed,
-            });
-        }
-    }
+    let outcome =
+        profile_state::reduce_close_decision(&close, decision, &mut session.0, &save_results);
+    session::apply_close_outcome(
+        outcome,
+        close.intent,
+        &mut pending,
+        &mut open,
+        &mut autoplay,
+        *prev,
+        &mut editor_session,
+        &mut return_to,
+        &mut requests,
+    );
 }
 
 fn clear_canvas_interaction_outside_widgets(
