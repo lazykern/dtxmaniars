@@ -174,7 +174,7 @@ fn update_stepper_glyphs(
     }
 }
 
-fn settings_nav_consumer(
+pub(super) fn settings_nav_consumer(
     mut actions: MessageReader<NavAction>,
     controls_focus: Res<super::controls_panel::ControlsFocus>,
     lanes_focus: Res<super::lanes_panel::LanesFocus>,
