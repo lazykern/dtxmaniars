@@ -4,6 +4,8 @@
 //! - `references/DTXmaniaNX/DTXMania/Stage/CStage.cs` — EStage enum (8 values)
 //! - `references/DTXmaniaNX/DTXMania/Core/CConstants.cs:158` — drums/guitar/bass instrument parts
 
+use std::path::PathBuf;
+
 use bevy::prelude::*;
 
 /// Top-level game state. Legacy stages are augmented by product-owned screens.
@@ -279,6 +281,27 @@ pub struct SelectedDifficulty(pub u8);
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct EditorSession(pub bool);
 
+/// Chart selected for the next cross-screen SongLoading handoff.
+#[derive(Resource, Default, Debug, Clone, PartialEq, Eq)]
+pub struct SelectedSong(pub Option<PathBuf>);
+
+/// Destination restored when a chart-backed editor session closes.
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditorReturnTo {
+    #[default]
+    Legacy,
+    Settings,
+}
+
+impl EditorReturnTo {
+    pub fn take_target(&mut self) -> AppState {
+        match std::mem::take(self) {
+            Self::Legacy => AppState::Title,
+            Self::Settings => AppState::Settings,
+        }
+    }
+}
+
 /// Which Customize-surface tab is active. SETTINGS group edits `config.toml`;
 /// KIT group edits input profiles and the layout (lanes/widgets).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -411,6 +434,16 @@ mod tests {
     #[test]
     fn pending_customize_tab_defaults_none() {
         assert_eq!(PendingCustomizeTab::default().0, None);
+    }
+
+    #[test]
+    fn selected_song_and_return_target_have_safe_defaults() {
+        assert_eq!(SelectedSong::default().0, None);
+        assert_eq!(EditorReturnTo::default(), EditorReturnTo::Legacy);
+
+        let mut target = EditorReturnTo::Settings;
+        assert_eq!(target.take_target(), AppState::Settings);
+        assert_eq!(target, EditorReturnTo::Legacy);
     }
 
     #[test]

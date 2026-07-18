@@ -91,10 +91,6 @@ fn stage_metrics(win_w: f32, win_h: f32) -> (f32, Vec2) {
 
 // ===== Resources (shared with other crates) =====
 
-/// The currently-selected song path. Set by SongSelect, consumed by SongLoading.
-#[derive(Resource, Default, Debug, Clone)]
-pub struct SelectedSong(pub Option<PathBuf>);
-
 /// One folder's worth of DTX charts, deduplicated from `db.songs`.
 /// One `SongFolderView` per row in the song-select list.
 ///
@@ -579,8 +575,7 @@ fn esc_clears_search_first(query: &str) -> bool {
 // ===== Plugin =====
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<SelectedSong>()
-        .init_resource::<SongSelectSelection>()
+    app.init_resource::<SongSelectSelection>()
         .init_resource::<CommandHistory>()
         .init_resource::<Selection>()
         .init_resource::<SongSelectFocus>()
@@ -1982,7 +1977,7 @@ fn song_select_hotkeys(
     mut db: ResMut<SongDb>,
     mut selection: ResMut<Selection>,
     mut selection_state: ResMut<SongSelectSelection>,
-    mut selected_song: ResMut<SelectedSong>,
+    mut selected_song: ResMut<game_shell::SelectedSong>,
     mut requests: MessageWriter<TransitionRequest>,
     mut pending: ResMut<game_shell::PendingCustomizeTab>,
     mut session: ResMut<game_shell::EditorSession>,
@@ -3375,7 +3370,7 @@ mod tests {
 
     #[test]
     fn selected_song_resource_starts_empty() {
-        let s = SelectedSong::default();
+        let s = game_shell::SelectedSong::default();
         assert!(s.0.is_none());
     }
 
@@ -3592,6 +3587,7 @@ mod tests {
         .init_resource::<game_shell::ResultReturnState>()
         .init_resource::<game_shell::PendingCustomizeTab>()
         .init_resource::<game_shell::EditorSession>()
+        .init_resource::<game_shell::SelectedSong>()
         .init_resource::<crate::chart_stats::ChartStatsMeasurement>()
         .init_resource::<crate::song_ready::SongReadyState>()
         .init_resource::<crate::song_ready::ReadyConfigDraft>()

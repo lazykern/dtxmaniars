@@ -18,10 +18,10 @@ pub use navigation::{
 };
 pub use score_store::ScoreStoreResource;
 pub use states::{
-    AppState, CompletedRunContext, CustomizeTab, EGameMode, EditorSession, PauseState,
-    PendingCustomizeTab, PracticeIntent, PracticeOrigin, PracticePreRoll, PracticeReason,
-    PracticeRecommendation, PracticeRequest, PracticeSeed, ResultReturnState, RunKind,
-    RunModifiers, SelectedDifficulty, StageEntity, despawn_stage,
+    AppState, CompletedRunContext, CustomizeTab, EGameMode, EditorReturnTo, EditorSession,
+    PauseState, PendingCustomizeTab, PracticeIntent, PracticeOrigin, PracticePreRoll,
+    PracticeReason, PracticeRecommendation, PracticeRequest, PracticeSeed, ResultReturnState,
+    RunKind, RunModifiers, SelectedDifficulty, SelectedSong, StageEntity, despawn_stage,
 };
 pub use transition::{TransitionRequest, request_transition};
 
@@ -37,7 +37,9 @@ impl Plugin for GameShellPlugin {
             .init_resource::<states::CompletedRunContext>()
             .init_resource::<states::SelectedDifficulty>()
             .init_resource::<states::EditorSession>()
+            .init_resource::<states::EditorReturnTo>()
             .init_resource::<states::PendingCustomizeTab>()
+            .init_resource::<states::SelectedSong>()
             .add_plugins((
                 dtx_ui::plugin,
                 navigation::plugin,

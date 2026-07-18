@@ -14,7 +14,7 @@ pub(crate) fn request_gameplay_settings(
     db: &mut dtx_library::SongDb,
     pending: &mut game_shell::PendingCustomizeTab,
     session: &mut game_shell::EditorSession,
-    selected: &mut crate::song_select::SelectedSong,
+    selected: &mut game_shell::SelectedSong,
     requests: &mut MessageWriter<TransitionRequest>,
 ) -> bool {
     let Some(path) = pick_customize_song(db) else {

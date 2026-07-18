@@ -1,6 +1,6 @@
 //! Responsive chrome and pointer parity for chart-independent Settings.
 
-use bevy::{prelude::*, ui::UiSystems, window::PrimaryWindow};
+use bevy::{ecs::system::SystemParam, prelude::*, ui::UiSystems, window::PrimaryWindow};
 use dtx_ui::{
     widget::nav_legend::{
         MouseGesture, PromptAction, PromptBar, PromptBarBundle, PromptBarUpdateSet,
@@ -625,6 +625,15 @@ fn description_text(
     )
 }
 
+#[derive(SystemParam)]
+struct PointerActionWriters<'w> {
+    captures: Option<MessageWriter<'w, crate::capture::BeginBindingCapture>>,
+    profile_actions: Option<MessageWriter<'w, crate::pages::controls::ActivateProfileRow>>,
+    kit_actions: Option<MessageWriter<'w, crate::kit::ActivateKitRow>>,
+    library_actions: Option<MessageWriter<'w, crate::pages::library::ActivateLibraryRow>>,
+    exits: Option<MessageWriter<'w, crate::exit::SettingsExitRequest>>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn pointer_input(
     mut state: ResMut<SettingsState>,
@@ -637,11 +646,8 @@ fn pointer_input(
     mut snapshot: Option<ResMut<crate::rows::SettingsEditSnapshot>>,
     mut deep_link: Option<ResMut<crate::model::SettingsDeepLink>>,
     mut previews: Option<MessageWriter<crate::rows::PreviewChanged>>,
-    mut captures: Option<MessageWriter<crate::capture::BeginBindingCapture>>,
     access: Option<Res<crate::session::SettingsAccess>>,
-    mut profile_actions: Option<MessageWriter<crate::pages::controls::ActivateProfileRow>>,
-    mut kit_actions: Option<MessageWriter<crate::kit::ActivateKitRow>>,
-    mut library_actions: Option<MessageWriter<crate::pages::library::ActivateLibraryRow>>,
+    mut action_writers: PointerActionWriters,
     runtime: crate::pages::PageRuntimeSignals,
 ) {
     if let Some(stack) = stack {
@@ -745,13 +751,21 @@ fn pointer_input(
             .get(row.0)
             .filter(|candidate| candidate.availability == RowAvailability::Enabled)
         {
+            if binding_row.id == crate::editor::FULL_LAYOUT_ROW_ID {
+                if let Some(exits) = action_writers.exits.as_mut() {
+                    exits.write(crate::exit::SettingsExitRequest(
+                        crate::exit::SettingsExitTarget::FullLayoutEditor,
+                    ));
+                }
+                continue;
+            }
             if binding_row.id.0.starts_with("kit.throne.") {
-                if let Some(kit_actions) = kit_actions.as_mut() {
+                if let Some(kit_actions) = action_writers.kit_actions.as_mut() {
                     kit_actions.write(crate::kit::ActivateKitRow(binding_row.id));
                 }
             } else {
                 if let Some(target) = crate::rows::binding_target(binding_row) {
-                    if let Some(captures) = captures.as_mut() {
+                    if let Some(captures) = action_writers.captures.as_mut() {
                         captures.write(crate::capture::BeginBindingCapture {
                             target,
                             row: binding_row.id,
@@ -761,19 +775,19 @@ fn pointer_input(
             }
             if matches!(binding_row.source, crate::model::SettingsRowSource::Action(action) if action.starts_with("controls.profile."))
             {
-                if let Some(profile_actions) = profile_actions.as_mut() {
+                if let Some(profile_actions) = action_writers.profile_actions.as_mut() {
                     profile_actions
                         .write(crate::pages::controls::ActivateProfileRow(binding_row.id));
                 }
             }
             if matches!(binding_row.source, crate::model::SettingsRowSource::Action(action) if action.starts_with("kit."))
             {
-                if let Some(kit_actions) = kit_actions.as_mut() {
+                if let Some(kit_actions) = action_writers.kit_actions.as_mut() {
                     kit_actions.write(crate::kit::ActivateKitRow(binding_row.id));
                 }
             }
             if let Some(action) = crate::pages::library::activation(binding_row) {
-                if let Some(library_actions) = library_actions.as_mut() {
+                if let Some(library_actions) = action_writers.library_actions.as_mut() {
                     library_actions.write(action);
                 }
             }
@@ -1569,6 +1583,11 @@ pub(super) fn plugin(app: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        fs,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
     use bevy::prelude::*;
     use dtx_ui::widget::nav_legend::{render_prompt_items, PromptBar, PromptDevice};
     use game_shell::{MouseIntent, NavAction};
@@ -2123,6 +2142,76 @@ mod tests {
                 "library.rescan"
             ))]
         );
+    }
+
+    #[test]
+    fn pointer_full_layout_action_emits_only_dirty_exit_request() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "settings-editor-pointer-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).expect("create temp root");
+        let chart = root.join("chart.dtx");
+        fs::write(&chart, "#TITLE:Chart\n").expect("create chart");
+        let mut config = dtx_config::Config::default();
+        config.gameplay.last_played = Some(chart);
+        let draft = crate::draft::SettingsDraft::from_entries(
+            config,
+            dtx_input::profiles::keyboard_registry(),
+            dtx_input::profiles::midi_registry(),
+        );
+        let readiness = dtx_input::InputReadiness::default();
+        let rows = crate::pages::runtime_rows(
+            SettingsPage::Visuals,
+            &readiness,
+            Some(&draft),
+            None,
+            crate::pages::PageRuntime::default(),
+        );
+        let index = rows
+            .iter()
+            .position(|row| row.id == RowId("edit-full-layout"))
+            .expect("full layout action");
+        let mut stack = game_shell::NavContextStack::default();
+        stack.push(game_shell::NavContext::SettingsRows);
+        let mut app = App::new();
+        app.insert_resource(SettingsState {
+            page: SettingsPage::Visuals,
+            focus: SettingsFocus::Rows { index },
+        })
+        .insert_resource(stack)
+        .insert_resource(readiness)
+        .insert_resource(draft)
+        .add_message::<MouseIntent>()
+        .add_message::<crate::exit::SettingsExitRequest>()
+        .add_message::<game_shell::TransitionRequest>()
+        .add_systems(Update, pointer_input);
+        app.world_mut()
+            .spawn((SettingsRowButton(index), Interaction::Pressed));
+
+        app.update();
+
+        assert_eq!(
+            app.world_mut()
+                .resource_mut::<Messages<crate::exit::SettingsExitRequest>>()
+                .drain()
+                .collect::<Vec<_>>(),
+            vec![crate::exit::SettingsExitRequest(
+                crate::exit::SettingsExitTarget::FullLayoutEditor
+            )]
+        );
+        assert_eq!(
+            app.world_mut()
+                .resource_mut::<Messages<game_shell::TransitionRequest>>()
+                .drain()
+                .count(),
+            0
+        );
+        fs::remove_dir_all(root).expect("remove temp root");
     }
 
     #[test]

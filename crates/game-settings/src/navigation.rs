@@ -307,6 +307,12 @@ pub fn consume_settings_navigation(
                     kit_actions.write(crate::kit::ActivateKitRow(row_id));
                     continue;
                 }
+                if row.id == crate::editor::FULL_LAYOUT_ROW_ID {
+                    exits.write(crate::exit::SettingsExitRequest(
+                        crate::exit::SettingsExitTarget::FullLayoutEditor,
+                    ));
+                    continue;
+                }
                 if let Some(target) = crate::rows::binding_target(row) {
                     captures.write(crate::capture::BeginBindingCapture {
                         target,

@@ -22,14 +22,14 @@ pub mod song_select;
 pub mod startup;
 pub mod title;
 
-pub use song_select::SelectedSong;
+pub use game_shell::SelectedSong;
 
 /// Root plugin. Registers all menu-stage sub-plugins.
 pub struct GameMenuPlugin;
 
 impl Plugin for GameMenuPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<SelectedSong>().add_plugins((
+        app.add_plugins((
             dtx_bga::plugin,
             startup::plugin,
             home::plugin,

@@ -1300,7 +1300,7 @@ fn execute_ready_launch(
     selection: Res<crate::song_select::Selection>,
     selection_state: Res<crate::song_select::SongSelectSelection>,
     db: Res<dtx_library::SongDb>,
-    mut selected: ResMut<crate::song_select::SelectedSong>,
+    mut selected: ResMut<game_shell::SelectedSong>,
     mut practice: ResMut<PracticeIntent>,
     mut requests: MessageWriter<TransitionRequest>,
     mut notifications: ResMut<NotificationQueue>,
@@ -1328,7 +1328,7 @@ fn execute_ready_launch(
 
 fn request_practice_setup_from_song_ready(
     song: &dtx_library::SongInfo,
-    selected: &mut crate::song_select::SelectedSong,
+    selected: &mut game_shell::SelectedSong,
     practice: &mut PracticeIntent,
     requests: &mut MessageWriter<TransitionRequest>,
 ) {
@@ -1904,7 +1904,7 @@ mod tests {
             .init_resource::<dtx_library::SongDb>()
             .init_resource::<crate::song_select::Selection>()
             .init_resource::<crate::song_select::SongSelectSelection>()
-            .init_resource::<crate::song_select::SelectedSong>()
+            .init_resource::<game_shell::SelectedSong>()
             .init_resource::<PracticeIntent>()
             .init_resource::<NotificationQueue>()
             .init_resource::<ThemeResource>()
@@ -2074,7 +2074,7 @@ mod tests {
             .insert_resource(crate::song_select::Selection::default())
             .insert_resource(selection_state)
             .insert_resource(crate::song_select::SongSelectFocus::Songs)
-            .insert_resource(crate::song_select::SelectedSong::default())
+            .insert_resource(game_shell::SelectedSong::default())
             .insert_resource(SongReadyState::default())
             .insert_resource(ReadyConfigDraft::default())
             .insert_resource(ReadyActionCapture::default())
@@ -2348,7 +2348,7 @@ mod tests {
         assert_eq!(ready.mode, ReadyMode::Practice);
         assert!(
             app.world()
-                .resource::<crate::song_select::SelectedSong>()
+                .resource::<game_shell::SelectedSong>()
                 .0
                 .is_none()
         );
@@ -2361,7 +2361,7 @@ mod tests {
         send_nav(&mut app, SystemVerb::Confirm);
 
         assert_eq!(
-            app.world().resource::<crate::song_select::SelectedSong>().0,
+            app.world().resource::<game_shell::SelectedSong>().0,
             Some(std::path::PathBuf::from("/songs/test/chart.dtx"))
         );
         assert_eq!(
@@ -2384,7 +2384,7 @@ mod tests {
         assert_eq!(*app.world().resource::<PracticeIntent>(), stale);
         assert!(
             app.world()
-                .resource::<crate::song_select::SelectedSong>()
+                .resource::<game_shell::SelectedSong>()
                 .0
                 .is_none()
         );
@@ -2397,7 +2397,7 @@ mod tests {
             PracticeIntent::None
         );
         assert_eq!(
-            app.world().resource::<crate::song_select::SelectedSong>().0,
+            app.world().resource::<game_shell::SelectedSong>().0,
             Some(std::path::PathBuf::from("/songs/test/chart.dtx"))
         );
         assert_eq!(transition_targets(&mut app), vec![AppState::SongLoading]);
@@ -2419,7 +2419,7 @@ mod tests {
             .init_resource::<dtx_library::SongDb>()
             .init_resource::<crate::song_select::Selection>()
             .init_resource::<crate::song_select::SongSelectSelection>()
-            .init_resource::<crate::song_select::SelectedSong>()
+            .init_resource::<game_shell::SelectedSong>()
             .init_resource::<PracticeIntent>()
             .init_resource::<NotificationQueue>()
             .init_resource::<ThemeResource>()

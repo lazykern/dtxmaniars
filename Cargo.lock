@@ -3369,7 +3369,6 @@ dependencies = [
  "dtx-persistence",
  "dtx-ui",
  "game-shell",
- "gameplay-drums",
  "rfd",
  "thiserror 1.0.69",
 ]
