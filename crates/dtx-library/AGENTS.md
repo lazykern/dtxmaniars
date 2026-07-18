@@ -17,6 +17,9 @@ resolution, sort modes, scan diagnostics, and library favorites.
   collapses wrappers, rejects duplicates, reports format/media diagnostics, and
   cleans partial imports. RAR is identified but not extracted.
 - `LibraryPreferences` persists version-1 favorites JSON.
+- `game-settings` owns the player-facing library directory, diagnostics,
+  rescan, and import workflow. This crate owns discovery/import execution and
+  reports; Song Select owns search/filter/browse behavior.
 
 The scan is synchronous. There is no SQLite cache or reference `SongNode` box
 tree. Do not claim extension recognition alone means playable support; follow

@@ -11,21 +11,25 @@ keyboard, MIDI, and lane configurations or transactional Customize edits.
 
 Versioned keyboard and MIDI `ProfileRegistry` files and the lane
 `LaneProfileRegistry` are authoritative. Legacy files are migration input only.
-Customize edits drafts and commits registries explicitly; lane arrangement
-changes display mapping without changing logical judgment identity.
+The chart-independent Settings transaction drafts and commits keyboard and MIDI
+registries explicitly. The chart-backed full layout editor drafts and commits
+lane profiles; lane arrangement changes display mapping without changing
+logical judgment identity.
 
 ## Evidence
 
 - [Input profile registries and migrations](../../crates/dtx-input/src/profiles.rs)
 - [Lane profile registry](../../crates/dtx-layout/src/profiles.rs)
-- [Customize profile transactions](../../crates/gameplay-drums/src/editor/mod.rs)
+- [Keyboard/MIDI Settings transactions](../../crates/game-settings/src/persistence.rs)
+- [Lane-profile editor transactions](../../crates/gameplay-drums/src/editor/profile_state.rs)
 
 ## Consequences
 
-Failed saves preserve drafts, migrations are idempotent, and compatibility
-snapshots cannot silently overwrite authoritative registries.
+Failed saves preserve the affected draft, migrations are idempotent, and
+compatibility snapshots cannot silently overwrite authoritative registries.
 
 ## Supersedes / Superseded By
 
-Supersedes the historical “input deferred” interpretation of ADR-0009;
-superseded by none.
+Supersedes the historical “input deferred” interpretation of ADR-0009. The
+transaction owner and general Settings/editor split are refined by
+[ADR-0017](0017-unified-input-and-settings-boundary.md).

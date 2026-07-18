@@ -32,12 +32,21 @@ generated output into, or commit changes from it.
 |---|---|---|
 | Pure | `dtx-core`, `dtx-scoring`, `dtx-config`, `dtx-layout`, `dtx-persistence`, `xtask`, `docs-check` | Pure only |
 | Engine | `dtx-timing`, `dtx-audio`, `dtx-input`, `dtx-assets`, `dtx-library`, `dtx-bga`, `gameplay-guitar` | Pure and Engine as needed |
-| Game | `dtx-ui`, `gameplay-drums`, `game-shell`, `game-menu`, `game-results`, `dev-tools` | Pure and Engine; Game edges must remain intentional |
+| Game | `dtx-ui`, `gameplay-drums`, `game-shell`, `game-settings`, `game-menu`, `game-results`, `dev-tools` | Pure and Engine; Game edges must remain intentional |
 | Binary/tool | `app/dtxmaniars-desktop`, `tools/dtx-cli` | Composition only |
 
 Do not make a Pure crate depend on Bevy. Cross-screen transitions are requests;
 the shell/director owns the actual next state. Package boundaries and any
 stricter local rules are documented in crate handbooks.
+
+Navigation and chart-independent Settings follow
+[ADR-0017](decisions/0017-unified-input-and-settings-boundary.md). Add non-lane
+commands to the persisted `SystemVerb` vocabulary in `dtx-input`; do not infer
+menu actions from drum lanes. `game-shell` owns routing, while each screen
+pushes/pops its own contexts and consumes `NavAction`. General configuration,
+keyboard/MIDI profile drafts, readiness recovery, latency, library actions,
+and accessibility belong to `game-settings`. The chart-backed editor is only
+the Lanes/Widgets full-layout surface.
 
 ## Development loop
 
@@ -71,6 +80,12 @@ persistence round trips, events, or rendered data. Avoid tautologies,
 placeholder assertions, and tests that only repeat a constant without
 protecting a public compile surface. When fixing a bug, first reproduce it with
 a failing focused test.
+
+For Settings changes, test the three domains independently. Validation failure
+must write nothing; a per-domain write failure must leave only that domain
+dirty; runtime resources must rebuild from successfully committed entry
+snapshots. Hardware, audible, and visual behavior still needs an explicitly
+recorded manual check.
 
 ## Documentation truth
 

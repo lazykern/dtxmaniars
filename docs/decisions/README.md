@@ -16,6 +16,7 @@ invented; “reconstructed” dates describe this repository repair.
 - [ADR-0014 — 300 ms OutQuint screen transitions](0014-outquint-screen-transitions.md)
 - [ADR-0015 — Preview crossfade ownership](0015-preview-crossfade-ownership.md)
 - [ADR-0016 — Qualified score persistence](0016-qualified-score-persistence.md)
+- [ADR-0017 — Unified input and Settings boundary](0017-unified-input-and-settings-boundary.md)
 
 The atomic multi-target input decision is also binding through its approved
 [design](../superpowers/specs/2026-07-12-atomic-multi-target-bindings-design.md)

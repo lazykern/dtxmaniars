@@ -89,13 +89,20 @@ Tool order:
 ## Crate layers (no violations)
 
 ```
-Pure    (no bevy)         dtx-core, dtx-scoring, dtx-config, dtx-layout, xtask
+Pure    (no bevy)         dtx-core, dtx-scoring, dtx-config, dtx-layout, dtx-persistence, xtask, docs-check
 Engine  (bevy allowed)    dtx-timing, dtx-audio, dtx-input, dtx-assets, dtx-library, dtx-bga, gameplay-guitar
-Game    (bevy + plugins)  dtx-ui, gameplay-drums, game-shell, game-menu, game-results, dev-tools
+Game    (bevy + plugins)  dtx-ui, gameplay-drums, game-shell, game-settings, game-menu, game-results, dev-tools
 Bin     (main only)       app/dtxmaniars-desktop, tools/dtx-cli
 ```
 
 A Pure crate **must not** depend on any Engine or Game crate. Engine crates may depend on Pure. Game crates may depend on Pure + Engine.
+
+Unified input and Settings follow
+[ADR-0017](docs/decisions/0017-unified-input-and-settings-boundary.md):
+`dtx-input` owns persisted `SystemVerb` bindings, effective resolution, and
+readiness; `game-shell` routes by the context stack; each screen owns its
+contexts and consumes `NavAction`; `game-settings` owns all chart-independent
+Settings drafts. The chart-backed editor exposes only Lanes and Widgets.
 
 ## Bevy conventions
 

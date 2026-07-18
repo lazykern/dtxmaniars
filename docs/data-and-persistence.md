@@ -22,7 +22,7 @@ keep a library elsewhere.
 
 | Data | Default path | Format/version | Write behavior |
 |---|---|---|---|
-| Settings | `CONFIG_DIR/config.toml` | TOML; no top-level schema field | Direct replacement; missing/unreadable/invalid loads defaults and reports recovery where available |
+| Settings | `CONFIG_DIR/config.toml` | TOML; no top-level schema field | Atomic replacement; missing/unreadable/invalid loads defaults and reports recovery where available |
 | HUD/layout | `CONFIG_DIR/layout.toml` | TOML, version 1 | Direct replacement; missing/corrupt loads defaults |
 | Keyboard profiles | `CONFIG_DIR/keyboard-profiles.toml` | TOML registry, version 1 | Atomic replacement |
 | MIDI profiles | `CONFIG_DIR/midi-profiles.toml` | TOML registry, version 1 | Atomic replacement |
@@ -41,7 +41,18 @@ crash-atomic. Keep backups before hand-editing or migrating direct-write files.
 
 ## Settings, profiles, and migration
 
+The general Settings Apply transaction has exactly three persistence paths:
+
+1. application config at `CONFIG_DIR/config.toml`;
+2. keyboard registry at `CONFIG_DIR/keyboard-profiles.toml`;
+3. MIDI registry at `CONFIG_DIR/midi-profiles.toml`.
+
 `config.toml` owns System, Gameplay, Audio, Drums, and Accessibility settings.
+The prompt-display preference (`Automatic`, Keyboard, Mouse, MIDI Kit, or
+Gamepad) is the version-tolerant `AccessibilityConfig.prompt_source` field in
+that file. It is converted to runtime prompt policy during load/Apply and is
+not a fourth persistence file or transaction domain.
+
 `layout.toml` owns the scene/widget layout and legacy embedded lanes. Once
 `lane-profiles.toml` exists, its active lane profile is authoritative.
 
@@ -51,6 +62,20 @@ are persisted. On startup, if a new registry is absent, the application can
 migrate the corresponding values from `bindings.toml`. A failed migration
 write remains usable in memory for that session; an unreadable or unsupported
 registry falls back to built-ins without overwriting the bad file.
+
+Settings holds entry and draft snapshots for all three domains. Apply first
+validates every draft, so validation failure writes nothing. It then atomically
+replaces each dirty domain through that domain's established helper. Because
+three files cannot be one filesystem transaction, partial success is expected:
+each successful domain immediately becomes clean and refreshes runtime state
+from its committed entry, while each failed domain stays dirty and reports its
+path. Settings remains open, and a later Apply retries only the remaining dirty
+domains. Discard restores all drafts from their entry snapshots, including any
+domains already committed by a partial Apply.
+
+The full layout editor is separate from this transaction. Its Lanes and
+Widgets surfaces continue to persist lane profiles and `layout.toml`; it does
+not expose ordinary application settings or keyboard/MIDI registry editing.
 
 The in-app reset flow for keyboard, MIDI, and lane registries creates a
 timestamped `.backup-*` file when an existing registry can be preserved. Use
