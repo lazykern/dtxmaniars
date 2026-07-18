@@ -29,7 +29,8 @@ use dtx_ui::widget::stage_background::spawn_stage_background;
 use dtx_ui::widget::stage_panel::panel;
 use dtx_ui::{Theme, ThemeResource};
 use game_shell::{
-    AppState, NavAction, SystemVerb, TransitionRequest, despawn_stage, request_transition,
+    AppState, EditorReturnTo, EditorSession, NavAction, PendingCustomizeTab, SystemVerb,
+    TransitionRequest, despawn_stage, request_transition,
 };
 use gameplay_drums::resources::ActiveChart as DrumsActiveChart;
 
@@ -893,6 +894,9 @@ fn advance_when_loaded(
     mut requests: MessageWriter<TransitionRequest>,
     mut gate: ResMut<LoadingAdvanceGate>,
     diagnostics: Res<LoadDiagnostics>,
+    mut session: ResMut<EditorSession>,
+    mut pending: ResMut<PendingCustomizeTab>,
+    mut return_to: ResMut<EditorReturnTo>,
 ) {
     if gate.0 {
         return;
@@ -908,8 +912,16 @@ fn advance_when_loaded(
     }
     match *phase {
         LoadPhase::Failed => {
-            warn!("SongLoading: load failed, returning to SongSelect");
-            request_transition(&mut requests, AppState::SongSelect);
+            let target = if *return_to == EditorReturnTo::Settings {
+                session.0 = false;
+                pending.0 = None;
+                *return_to = EditorReturnTo::Legacy;
+                AppState::Settings
+            } else {
+                AppState::SongSelect
+            };
+            warn!(?target, "SongLoading: load failed, returning to origin");
+            request_transition(&mut requests, target);
             gate.0 = true;
         }
         LoadPhase::Ready => {
@@ -943,6 +955,9 @@ fn persist_last_played(selected: Res<SelectedSong>, session: Res<game_shell::Edi
 #[cfg(test)]
 mod tests {
     //! Pure logic tests for SongLoading state machine.
+
+    use bevy::ecs::system::RunSystemOnce;
+    use game_shell::{CustomizeTab, EditorReturnTo, EditorSession, PendingCustomizeTab};
 
     use super::*;
 
@@ -1042,6 +1057,76 @@ mod tests {
             0.75
         );
         assert_eq!(warning_hold_seconds(&[]), 0.0);
+    }
+
+    #[test]
+    fn settings_editor_load_failure_clears_handoff_and_returns_to_settings() {
+        let mut world = failed_load_world(false, EditorReturnTo::Settings);
+
+        world
+            .run_system_once(advance_when_loaded)
+            .expect("loading advance runs");
+
+        assert_eq!(transition_targets(&mut world), vec![AppState::Settings]);
+        assert!(!world.resource::<EditorSession>().0);
+        assert_eq!(world.resource::<PendingCustomizeTab>().0, None);
+        assert_eq!(*world.resource::<EditorReturnTo>(), EditorReturnTo::Legacy);
+    }
+
+    #[test]
+    fn settings_editor_load_cancellation_clears_handoff_and_returns_to_settings() {
+        let mut world = failed_load_world(true, EditorReturnTo::Settings);
+
+        world
+            .run_system_once(advance_when_loaded)
+            .expect("loading advance runs");
+
+        assert_eq!(transition_targets(&mut world), vec![AppState::Settings]);
+        assert!(!world.resource::<EditorSession>().0);
+        assert_eq!(world.resource::<PendingCustomizeTab>().0, None);
+        assert_eq!(*world.resource::<EditorReturnTo>(), EditorReturnTo::Legacy);
+    }
+
+    #[test]
+    fn legacy_editor_load_failure_still_returns_to_song_select() {
+        let mut world = failed_load_world(false, EditorReturnTo::Legacy);
+
+        world
+            .run_system_once(advance_when_loaded)
+            .expect("loading advance runs");
+
+        assert_eq!(transition_targets(&mut world), vec![AppState::SongSelect]);
+        assert!(world.resource::<EditorSession>().0);
+        assert_eq!(
+            world.resource::<PendingCustomizeTab>().0,
+            Some(CustomizeTab::Widgets)
+        );
+        assert_eq!(*world.resource::<EditorReturnTo>(), EditorReturnTo::Legacy);
+    }
+
+    fn failed_load_world(cancelled: bool, return_to: EditorReturnTo) -> World {
+        use bevy::ecs::message::Messages;
+
+        let mut world = World::new();
+        world.init_resource::<Messages<TransitionRequest>>();
+        world.insert_resource(LoadPhase::Failed);
+        world.insert_resource(CancelRequested(cancelled));
+        world.insert_resource(LoadingAdvanceGate(false));
+        world.insert_resource(LoadDiagnostics::default());
+        world.insert_resource(EditorSession(true));
+        world.insert_resource(PendingCustomizeTab(Some(CustomizeTab::Widgets)));
+        world.insert_resource(return_to);
+        world
+    }
+
+    fn transition_targets(world: &mut World) -> Vec<AppState> {
+        use bevy::ecs::message::Messages;
+
+        world
+            .resource_mut::<Messages<TransitionRequest>>()
+            .drain()
+            .map(|request| request.0)
+            .collect()
     }
 
     #[test]
