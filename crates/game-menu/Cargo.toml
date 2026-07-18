@@ -18,8 +18,9 @@ dtx-assets = { path = "../dtx-assets" }
 dtx-audio = { path = "../dtx-audio" }
 dtx-bga = { path = "../dtx-bga" }
 dtx-library = { path = "../dtx-library" }
+dtx-input = { workspace = true }
 dtx-ui = { workspace = true }
 gameplay-drums = { path = "../gameplay-drums" }
 game-shell = { path = "../game-shell" }
+game-settings = { path = "../game-settings" }
 [dev-dependencies]
-dtx-input = { workspace = true }
