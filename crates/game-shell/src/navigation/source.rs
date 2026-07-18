@@ -3,8 +3,8 @@
 use bevy::prelude::*;
 use dtx_ui::widget::nav_legend::PromptBar;
 
-/// Which device produced an intentional action. Replaces `NavSource` once the
-/// router migration completes.
+/// Which device produced an accepted intentional action for routing and
+/// binding-aware prompt selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputSource {
     /// Physical keyboard.
@@ -33,7 +33,8 @@ impl Default for LastIntentionalInputSource {
 pub struct MouseIntent;
 
 /// Accessibility: lock prompts to one source, or follow the last one.
-/// Persistence lands with the Settings draft; a plain resource until then.
+/// Persisted as `AccessibilityConfig.prompt_source` in the Settings config
+/// domain and converted into this runtime resource during load and Apply.
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PromptSourcePreference {
     /// Prompts follow [`LastIntentionalInputSource`].

@@ -39,11 +39,10 @@ Song Select supports:
   `Shift+Enter` to open it in Practice mode, and `Esc` to clear search before
   returning.
 
-With a connected kit, the on-screen legend is authoritative. At the song
-wheel, HH/CY moves, BD enters difficulty, and SD returns to Title. At the
-difficulty level, HH/CY changes difficulty, BD opens Song Ready with Normal
-selected, FT opens it with Practice selected, and SD returns to the wheel.
-Confirm the primary action in Song Ready to start loading.
+With a connected kit, the binding-aware on-screen prompts are authoritative.
+Under the built-in General MIDI profile, HH/CY moves, BD confirms, SD returns,
+and FT selects Practice where that action is offered; custom profiles may show
+different notes. Confirm the primary action in Song Ready to start loading.
 
 Song Ready is the checkpoint before loading. It shows the selected song and
 difficulty alongside mode, fail-mode, lane-speed, and audio controls. Keyboard
@@ -51,15 +50,18 @@ and mouse players can confirm Start Song or Open Practice Setup. From a kit,
 use HH/CY to move between cards, BD to enter or confirm, and SD to go back. On
 the Song card, one BD opens its detail and another confirms the primary action.
 
-## Customize controls and presentation
+## Settings, controls, and full layout
 
-Press `F1` on Title to open Customize using an available song, or `F1` on Song
-Select to customize the highlighted song. The eight tabs are Gameplay, Audio,
-Drums, System, Accessibility, Controls, Lanes, and Widgets. `Ctrl+S` saves and
-`Esc` closes; when drafts are dirty, the close flow offers save, discard, or
-cancel. The footer shows current keyboard navigation.
+Open Settings from Home. Home also shows Controls, Kit, Latency, and Library
+readiness rows that deep-link to the relevant Settings row. These statuses are
+recovery guidance: Play always remains available.
 
-The Controls tab has independent Keyboard and MIDI profile registries. Select,
+Settings has Setup, Controls, Kit, Audio, Gameplay, Visuals, Library, and
+Accessibility pages. Changes are drafted until Apply or Discard. If one of the
+config, keyboard-registry, or MIDI-registry writes fails, successful domains
+remain saved while the failed domain stays dirty with its path for retry.
+
+The Controls page has independent Keyboard and MIDI profile registries. Select,
 copy, rename, and save a user profile instead of modifying a built-in. Each of
 the 12 drum channels can have multiple sources, and one source may intentionally
 serve multiple drum channels. A source assigned to a drum lane cannot also be
@@ -83,14 +85,18 @@ Default keyboard lane keys are:
 | Left bass drum | `Left Alt` |
 
 `Esc` toggles Pause during normal play and while Practice is Running, provided
-Customize is closed. In normal-play Quick Settings, `Esc` returns to the Pause
-menu. Practice Setup/Settings and Customize use `Esc` for their own back,
-cancel, and close flows. Pause and Restart are also bindable system actions for
+the full layout editor is closed. In normal-play Quick Settings, `Esc` returns
+to the Pause menu. Practice Setup/Settings, general Settings, and the full
+layout editor use their semantic Back action for their own back, cancel, and
+close flows. Pause and Restart are also bindable system actions for
 a distant kit; they are unbound by default because pad notes vary by device.
 Pad retriggers are debounced.
 
-The Lanes tab controls display-lane profiles and the Widgets tab controls HUD
-placement. These change presentation, not judgment-channel identity.
+From Settings > Visuals, Edit full layout opens a chart-backed preview when a
+chart is available. Its only tabs are Lanes and Widgets. Lanes controls
+display-lane profiles and Widgets controls HUD placement; these change
+presentation, not judgment-channel identity. `Ctrl+S` saves the layout and
+Back closes through the dirty save/discard flow.
 
 ## Connect a MIDI kit
 
@@ -123,20 +129,10 @@ Input Offset compensates for the delay between a physical hit and the game's
 judgment clock. It is separate from BGM Offset, which aligns a chart's audio
 to its notes.
 
-In Customize, open Gameplay and choose Calibrate. The guide plays a
-chart-independent 120 BPM sequence, enables the metronome/timing lines, and
-temporarily disables autoplay. Tap any mapped keyboard key or MIDI pad on the
-beats. The report rejects outliers and includes sample count, spread, scheduler
-delay, and confidence:
-
-- high confidence: `Enter` applies the clamped suggested input offset and
-  `Esc` cancels;
-- low confidence: the current offset is retained; close and retry under more
-  stable conditions.
-
-A MIDI disconnect is reported without invalidating keyboard taps. After saving,
-verify the feel in a familiar chart. Calibration cannot measure a display or
-audio stack on behalf of the player, so that final feel check is manual.
+Open Settings > Gameplay and adjust Input Offset. Apply the configuration, then
+verify the feel in a familiar chart. The application cannot measure a display,
+audio stack, or physical kit on behalf of the player, so that final latency
+check is manual.
 
 ## Normal play and pause
 
@@ -151,8 +147,9 @@ audio, chart time, notes, visuals, seeking, and completion synchronized. The
 rate changes pitch because pitch-preserving stretch is not implemented. A
 normal run qualifies for an ordinary saved record only at `1.00x`.
 Standard fail mode ends the stage when life reaches zero. No Fail is an
-assisted mode: the stage continues, Results labels it, and no normal record is
-saved.
+assisted mode: the stage continues, Results labels it, and native history marks
+it as assisted while excluding it from personal bests, player skill, and
+compatible chart score history.
 
 ## Practice transport
 
@@ -205,23 +202,27 @@ Practice or Continue Practice commits the draft. See
 Results first reveals score, judgments, combo, rank, and save qualification.
 Any first navigation input finishes the reveal and is consumed. Then use
 left/right to select Continue, Retry, or Practice; `Enter`/`Space` activates,
-`Esc` continues immediately, `R` retries, and `Tab` toggles details. The kit
-legend uses HH/CY to move, BD to activate, SD to continue, and FT to jump to
-Practice.
+`Esc` continues immediately, `R` retries, and `Tab` toggles details. Kit prompts
+show the active profile's effective bindings; the built-in General MIDI profile
+uses HH/CY to move, BD to activate, SD to continue, and FT for Practice.
 
 For a qualifying normal run, Results compares the score with existing native
 history and derives the weakest lane and section from recorded timing events.
 When a weak section exists, “Practice weakest section” reopens the chart with
 that loop, one-bar pre-roll, and `1.00x` tempo already selected. Practice,
 modified-speed, and No Fail results still show useful run data but do not claim
-a comparable personal-best delta or save a normal record.
+a comparable personal-best delta. No Fail retains only its explicitly assisted
+native-history entry; Practice and modified-speed runs are not saved.
 
 ## Accessibility
 
-The Accessibility tab provides independent Text Scale (Standard, Large, Extra
-Large), Reduce Motion, Reduce Flashes, and Background Motion controls. Text
-scaling does not change gameplay geometry. Reduced flashes uses lower-contrast
+The Accessibility page provides independent Text Scale (Standard, Large, Extra
+Large), Reduce Motion, Reduce Flashes, Background Motion, and Prompt Source
+controls. Prompt Source can follow the last intentional device automatically or
+hold prompts to Keyboard, Mouse, MIDI Kit, or Gamepad without changing routing.
+Text scaling does not change gameplay geometry. Reduced flashes uses
+lower-contrast
 outlined feedback; motion settings shorten/suppress nonessential UI motion and
 can hold authored background pans at their end state or disable movies.
 Selection and critical run state also use text, geometry, or icons rather than
-color alone. Save the configuration after changing these settings.
+color alone. Apply the configuration after changing these settings.

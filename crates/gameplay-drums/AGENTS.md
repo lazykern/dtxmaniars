@@ -2,7 +2,7 @@
 
 Game-layer owner of the supported drums performance: loading handoff, clocked
 input/judgment, sound/system events, score/gauge, HUD, pause, Practice, results
-telemetry, and the Customize editor.
+telemetry, and the chart-backed full layout editor.
 
 ## Current mechanics contract
 
@@ -28,11 +28,16 @@ telemetry, and the Customize editor.
   attempts/diagnosis, and two-tier HUD.
 - `results_analysis`: records normal-play timing events and derives weakest
   lanes/sections for Results handoff.
-- `editor/`: Gameplay/Audio/Drums/System/Accessibility/Controls/Lanes/Widgets,
-  profile workflows, guided calibration, live layout editing, dirty guards,
-  and persistence.
+- `editor/`: the player-visible full layout surface is Lanes/Widgets only,
+  including lane-profile workflows, live widget editing, dirty guards, and
+  their persistence. Older descriptor/config/profile modules remain internal
+  compatibility code and are not routes or general Settings surfaces.
 - `pause`, `menu_nav`, `hit_feedback`, HUD/layout, and transitions follow the
   redesigned UX/accessibility contract rather than reference pixel layout.
+- During Performance, `menu_nav` publishes only Performance-owned navigation
+  facts (capture, editor, pause, Practice Setup, or live gameplay) and removes
+  only those contexts on exit. Editor, pause, and Practice reducers consume
+  shell-routed semantic actions.
 
 ## Ownership boundary
 
@@ -40,8 +45,12 @@ Pure parsing, scoring formulas, config/layout schemas, and persistence
 primitives stay in their Pure crates. Raw input vocabulary stays in
 `dtx-input`; audio handles/decoding stay in `dtx-audio`; chart visuals stay in
 `dtx-bga`; cross-screen state stays in `game-shell`; result persistence stays
-in `game-results`. Systems request transitions rather than writing
+in `game-results`; all chart-independent Settings and keyboard/MIDI profile
+transactions stay in `game-settings`. Systems request transitions rather than writing
 `NextState<AppState>`.
+
+The final input/Settings split is
+[ADR-0017](../../docs/decisions/0017-unified-input-and-settings-boundary.md).
 
 ## Reference evidence
 
@@ -66,6 +75,10 @@ cargo test -p gameplay-drums --test practice_mode
 cargo test -p gameplay-drums --test system_events
 cargo test -p gameplay-drums --test mixer_events
 cargo test -p gameplay-drums --test editor
+cargo test -p gameplay-drums --test editor_canvas
+cargo test -p gameplay-drums --test editor_lanes
+cargo test -p gameplay-drums --test editor_panel
+cargo test -p gameplay-drums --test editor_session
 cargo test -p gameplay-drums --test bindings_lane_pipeline
 cargo check -p gameplay-drums
 ```

@@ -17,6 +17,13 @@ transition director.
   Motion shortens the product policy.
 - `PracticeIntent`, `PracticeRecommendation`, `CompletedRunContext`, and
   qualification modifiers are dependency-neutral handoff types.
+- `SystemVerb` is the sole semantic vocabulary from `dtx-input`. The shell's
+  router envelopes accepted menu intent as `NavAction`, emits live-performance
+  verbs separately, tracks intentional input source, and never maps drum lanes
+  to navigation.
+- `NavContextStack` is ownership-based: screens and overlays push/pop only
+  their own contexts. The top context owns input; the shell does not replace
+  the stack from a global screen switch.
 - `EGameMode` retains Drums/Guitar runtime vocabulary, but the maintained
   player product defaults to Drums and currently exposes no Guitar selection
   workflow. Enum reachability is not a public support claim.
@@ -32,6 +39,8 @@ DTXManiaNX uses a 1500 ms linear captured-snapshot transition in
 
 Mechanics follow [ADR-0004](../../docs/decisions/0004-reference-first-mechanics-workflow.md);
 transition presentation follows ADR-0014.
+Semantic input/context routing follows
+[ADR-0017](../../docs/decisions/0017-unified-input-and-settings-boundary.md).
 
 ## Ownership boundary
 
@@ -39,11 +48,14 @@ Stage systems emit requests and tag stage entities for cleanup; they never
 write `NextState<AppState>` directly. Keep shell types free of concrete
 `gameplay-drums` internals. Current dependencies are `dtx-ui`, `dtx-audio`, and
 `dtx-scoring`; add new Game/Engine edges only for shell-owned coordination.
+Screens consume `NavAction` and own context lifecycle; the shell owns routing,
+guard/source policy, and transition direction, not screen reducers.
 
 ## Verify
 
 ```sh
 cargo test -p game-shell --lib
+cargo test -p game-shell --lib navigation
 cargo test -p game-shell --test all_stages_reachable
 cargo check -p game-shell
 ```
