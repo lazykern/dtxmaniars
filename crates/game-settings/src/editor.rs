@@ -43,6 +43,24 @@ pub fn available_editor_chart(
     .filter(|path| path.exists())
 }
 
+/// Arm the chart-backed full layout editor and request its existing loading
+/// path. Visuals is the sole caller; the editor always opens on Widgets and
+/// returns to Settings when it closes.
+pub fn request_full_layout_editor(
+    chart: PathBuf,
+    selected: &mut SelectedSong,
+    pending: &mut PendingCustomizeTab,
+    session: &mut EditorSession,
+    return_to: &mut EditorReturnTo,
+    transitions: &mut MessageWriter<TransitionRequest>,
+) {
+    selected.0 = Some(chart);
+    pending.0 = Some(CustomizeTab::Widgets);
+    session.0 = true;
+    *return_to = EditorReturnTo::Settings;
+    request_transition(transitions, AppState::SongLoading);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn launch_approved_editor(
     mut approved: MessageReader<SettingsExitApproved>,
@@ -81,11 +99,14 @@ fn launch_approved_editor(
         };
 
         status.0 = None;
-        pending.0 = Some(CustomizeTab::Widgets);
-        session.0 = true;
-        *return_to = EditorReturnTo::Settings;
-        selected.0 = Some(chart);
-        request_transition(&mut transitions, AppState::SongLoading);
+        request_full_layout_editor(
+            chart,
+            selected,
+            pending,
+            session,
+            return_to,
+            &mut transitions,
+        );
     }
 }
 
@@ -244,6 +265,36 @@ mod tests {
                 .map(|request| request.0)
                 .collect::<Vec<_>>(),
             vec![AppState::SongLoading]
+        );
+        fs::remove_dir_all(root).expect("remove temp root");
+    }
+
+    #[test]
+    fn visuals_adapter_opens_widgets_and_returns_to_settings() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "settings-visuals-adapter-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).expect("create temp root");
+        let chart = root.join("chart.dtx");
+        fs::write(&chart, "#TITLE:Chart\n").expect("create chart");
+        let mut app = editor_app(&chart);
+        app.world_mut()
+            .write_message(SettingsExitApproved(SettingsExitTarget::FullLayoutEditor));
+
+        app.update();
+
+        assert_eq!(
+            app.world().resource::<PendingCustomizeTab>().0,
+            Some(CustomizeTab::Widgets)
+        );
+        assert_eq!(
+            *app.world().resource::<EditorReturnTo>(),
+            EditorReturnTo::Settings
         );
         fs::remove_dir_all(root).expect("remove temp root");
     }

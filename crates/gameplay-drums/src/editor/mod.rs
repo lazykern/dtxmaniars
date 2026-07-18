@@ -1,5 +1,5 @@
-//! In-Performance layout editor overlay. Opens only via an editor session
-//! (Customize entry from Title/SongSelect); never toggleable mid-gameplay.
+//! In-Performance full layout editor overlay. Opens only via the chart-backed
+//! Visuals action in Settings; never toggleable mid-gameplay.
 //!
 //! Opening force-enables autoplay (notes flow hands-free), gates drum input +
 //! pause, and spawns the sidebar. Closing restores the prior autoplay flag and

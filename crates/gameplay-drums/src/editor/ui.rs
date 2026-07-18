@@ -1,4 +1,4 @@
-//! Editor overlay UI: horizontal top bar of SETTINGS/KIT tab buttons, spawned
+//! Editor overlay UI: horizontal top bar of Lanes/Widgets buttons, spawned
 //! while open.
 
 use bevy::prelude::*;
@@ -102,11 +102,10 @@ fn spawn_ui_on_open(
         spawn_tab_row(
             p,
             &t,
-            "SETTINGS",
-            &game_shell::CustomizeTab::SETTINGS,
+            "LAYOUT",
+            &game_shell::CustomizeTab::VISIBLE,
             active_tab,
         );
-        spawn_tab_row(p, &t, "KIT", &game_shell::CustomizeTab::KIT, active_tab);
     });
 }
 
@@ -209,7 +208,7 @@ fn handle_tab_buttons(
 ) {
     for (interaction, tab) in &q {
         if *interaction == Interaction::Pressed {
-            active.0 = tab.0;
+            active.0 = tab.0.visible_or_widgets();
         }
     }
 }

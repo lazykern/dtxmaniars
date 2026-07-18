@@ -499,7 +499,7 @@ mod tests {
     #[test]
     fn keyboard_bar_left_right_switch_tabs() {
         let mut draft = dtx_config::Config::default();
-        let mut active = CustomizeTab::Gameplay;
+        let mut active = CustomizeTab::Lanes;
         let mut focused = 0usize;
         let mut at_rail = true;
         apply_keyboard(
@@ -510,7 +510,7 @@ mod tests {
             SystemVerb::Increase,
             false,
         );
-        assert_eq!(active, CustomizeTab::Audio);
+        assert_eq!(active, CustomizeTab::Widgets);
         assert!(at_rail, "switching tabs keeps focus on the bar");
         apply_keyboard(
             &mut active,
@@ -520,7 +520,7 @@ mod tests {
             SystemVerb::Decrease,
             false,
         );
-        assert_eq!(active, CustomizeTab::Gameplay);
+        assert_eq!(active, CustomizeTab::Lanes);
     }
 
     #[test]

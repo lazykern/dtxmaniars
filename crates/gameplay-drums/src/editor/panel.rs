@@ -100,9 +100,6 @@ pub struct SettingSlider(pub usize);
 #[derive(Component)]
 pub struct ResetTabButton;
 
-#[derive(Component)]
-pub struct CalibrateButton;
-
 pub use super::chrome::INSPECTOR_WIDTH as PANEL_WIDTH;
 
 use super::chrome::LEFT_PANEL_WIDTH;
@@ -146,7 +143,6 @@ pub fn plugin(app: &mut App) {
                 handle_settings_adjust,
                 apply_settings_sliders,
                 handle_reset_tab,
-                handle_calibrate_button,
                 refresh_settings_values,
                 update_hovered_desc,
                 update_editor_legend.after(rebuild_left_content),
@@ -623,23 +619,6 @@ fn spawn_settings_block(
                 dtx_ui::SemanticText(dtx_ui::TypographyRole::Label),
                 TextColor(t.text_primary),
             ));
-            if tab == game_shell::CustomizeTab::Gameplay {
-                h.spawn((
-                    CalibrateButton,
-                    Button,
-                    Node {
-                        padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)),
-                        margin: UiRect::right(Val::Px(6.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgb(0.16, 0.24, 0.30)),
-                    children![(
-                        Text::new("Calibrate"),
-                        dtx_ui::theme::Theme::font(10.0),
-                        TextColor(t.text_primary),
-                    )],
-                ));
-            }
             h.spawn((
                 ResetTabButton,
                 Button,
@@ -1221,26 +1200,6 @@ fn handle_reset_tab(
     let d = dtx_config::Config::default();
     for item in crate::editor::settings_data::settings_items(active.0) {
         (item.reset)(&mut draft.0, &d);
-    }
-}
-
-/// Calibrate click: start the input-offset tap-test overlay.
-fn handle_calibrate_button(
-    q: Query<&Interaction, (With<CalibrateButton>, Changed<Interaction>)>,
-    mut state: ResMut<super::calibration::CalibrationState>,
-    mut metronome_on: ResMut<crate::resources::MetronomeEnabled>,
-    mut timing_lines: ResMut<crate::resources::ShowTimingLines>,
-    mut autoplay: ResMut<crate::autoplay::AutoplayEnabled>,
-    midi: Option<Res<game_shell::MidiConnected>>,
-) {
-    if q.iter().any(|i| *i == Interaction::Pressed) {
-        super::calibration::start_calibration(
-            &mut state,
-            &mut metronome_on,
-            &mut timing_lines,
-            &mut autoplay,
-            midi.as_deref(),
-        );
     }
 }
 

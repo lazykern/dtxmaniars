@@ -302,8 +302,8 @@ impl EditorReturnTo {
     }
 }
 
-/// Which Customize-surface tab is active. SETTINGS group edits `config.toml`;
-/// KIT group edits input profiles and the layout (lanes/widgets).
+/// Which Customize-surface tab is active. Legacy variants remain available to
+/// compatibility code, while the full layout editor exposes only `VISIBLE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CustomizeTab {
     Gameplay,
@@ -317,6 +317,8 @@ pub enum CustomizeTab {
 }
 
 impl CustomizeTab {
+    /// Tabs reachable from the chart-backed full layout editor.
+    pub const VISIBLE: [CustomizeTab; 2] = [CustomizeTab::Lanes, CustomizeTab::Widgets];
     /// All tabs in rail order.
     pub const ALL: [CustomizeTab; 8] = [
         CustomizeTab::Gameplay,
@@ -362,21 +364,29 @@ impl CustomizeTab {
         Self::SETTINGS.contains(&self)
     }
 
-    /// Next tab in rail order, wrapping.
+    /// Next visible full-layout tab, wrapping.
     pub fn next(self) -> Self {
-        let i = Self::ALL.iter().position(|t| *t == self).unwrap_or(0);
-        Self::ALL[(i + 1) % Self::ALL.len()]
+        let i = Self::VISIBLE.iter().position(|t| *t == self).unwrap_or(1);
+        Self::VISIBLE[(i + 1) % Self::VISIBLE.len()]
     }
 
-    /// Previous tab in rail order, wrapping.
+    /// Previous visible full-layout tab, wrapping.
     pub fn prev(self) -> Self {
-        let i = Self::ALL.iter().position(|t| *t == self).unwrap_or(0);
-        Self::ALL[(i + Self::ALL.len() - 1) % Self::ALL.len()]
+        let i = Self::VISIBLE.iter().position(|t| *t == self).unwrap_or(1);
+        Self::VISIBLE[(i + Self::VISIBLE.len() - 1) % Self::VISIBLE.len()]
+    }
+
+    /// Normalize legacy/deep-linked values before presenting the editor.
+    pub fn visible_or_widgets(self) -> Self {
+        if Self::VISIBLE.contains(&self) {
+            self
+        } else {
+            Self::Widgets
+        }
     }
 }
 
-/// Initial Customize tab to open, set by the entry key (F1/F2) before the
-/// SongLoading→Performance transition and consumed when the surface opens.
+/// Initial full-layout tab, consumed when the surface opens.
 #[derive(Resource, Default, Debug, Clone, Copy)]
 pub struct PendingCustomizeTab(pub Option<CustomizeTab>);
 
@@ -448,10 +458,24 @@ mod tests {
 
     #[test]
     fn customize_tab_next_prev_cycle() {
-        assert_eq!(CustomizeTab::Gameplay.next(), CustomizeTab::Audio);
-        assert_eq!(CustomizeTab::Widgets.next(), CustomizeTab::Gameplay);
-        assert_eq!(CustomizeTab::Gameplay.prev(), CustomizeTab::Widgets);
-        assert_eq!(CustomizeTab::Audio.prev(), CustomizeTab::Gameplay);
+        assert_eq!(CustomizeTab::Lanes.next(), CustomizeTab::Widgets);
+        assert_eq!(CustomizeTab::Widgets.next(), CustomizeTab::Lanes);
+        assert_eq!(CustomizeTab::Lanes.prev(), CustomizeTab::Widgets);
+        assert_eq!(CustomizeTab::Widgets.prev(), CustomizeTab::Lanes);
+        assert_eq!(
+            CustomizeTab::Gameplay.visible_or_widgets(),
+            CustomizeTab::Widgets
+        );
+    }
+
+    #[test]
+    fn full_layout_editor_has_only_lanes_and_widgets() {
+        assert_eq!(
+            CustomizeTab::VISIBLE,
+            [CustomizeTab::Lanes, CustomizeTab::Widgets]
+        );
+        assert_eq!(CustomizeTab::Lanes.next(), CustomizeTab::Widgets);
+        assert_eq!(CustomizeTab::Widgets.next(), CustomizeTab::Lanes);
     }
 
     #[test]

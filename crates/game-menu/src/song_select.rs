@@ -1970,17 +1970,13 @@ fn render_song_select_focus(
     }
 }
 
-/// Raw keyboard affordances with no pad equivalent: customize and filters.
+/// Raw keyboard affordances with no pad equivalent: filters.
 fn song_select_hotkeys(
     keys: Res<ButtonInput<KeyCode>>,
     ready: Res<crate::song_ready::SongReadyState>,
-    mut db: ResMut<SongDb>,
+    db: Res<SongDb>,
     mut selection: ResMut<Selection>,
     mut selection_state: ResMut<SongSelectSelection>,
-    mut selected_song: ResMut<game_shell::SelectedSong>,
-    mut requests: MessageWriter<TransitionRequest>,
-    mut pending: ResMut<game_shell::PendingCustomizeTab>,
-    mut session: ResMut<game_shell::EditorSession>,
     mut filters: ResMut<DiscoveryFilters>,
     mut preferences: ResMut<LibraryPreferences>,
     mut random: ResMut<DiscoveryRandom>,
@@ -2038,21 +2034,6 @@ fn song_select_hotkeys(
             selection.folder = folder;
             selection.difficulty = 0;
         }
-        return;
-    }
-    if selection_state.visible.is_empty() {
-        return;
-    }
-    if keys.just_pressed(KeyCode::F1)
-        && !crate::title::request_gameplay_settings(
-            &mut db,
-            &mut pending,
-            &mut session,
-            &mut selected_song,
-            &mut requests,
-        )
-    {
-        warn!("customize: no song highlighted");
     }
 }
 
@@ -3557,6 +3538,48 @@ mod tests {
         plugin(&mut app);
 
         app.update();
+    }
+
+    #[test]
+    fn f1_does_not_request_the_layout_editor_from_song_select() {
+        let songs = vec![song("/songs/chart.dtx")];
+        let mut song_select = SongSelectSelection::default();
+        song_select.recompute(&songs);
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .insert_resource(SongDb {
+                songs,
+                ..Default::default()
+            })
+            .init_resource::<Selection>()
+            .insert_resource(song_select)
+            .init_resource::<game_shell::SelectedSong>()
+            .init_resource::<game_shell::PendingCustomizeTab>()
+            .init_resource::<game_shell::EditorSession>()
+            .init_resource::<DiscoveryFilters>()
+            .init_resource::<LibraryPreferences>()
+            .init_resource::<DiscoveryRandom>()
+            .init_resource::<crate::song_ready::SongReadyState>()
+            .add_message::<TransitionRequest>()
+            .add_systems(Update, song_select_hotkeys);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::F1);
+
+        app.update();
+
+        assert_eq!(
+            app.world()
+                .resource::<Messages<TransitionRequest>>()
+                .iter_current_update_messages()
+                .count(),
+            0
+        );
+        assert!(!app.world().resource::<game_shell::EditorSession>().0);
+        assert_eq!(
+            app.world().resource::<game_shell::PendingCustomizeTab>().0,
+            None
+        );
     }
 
     #[test]
