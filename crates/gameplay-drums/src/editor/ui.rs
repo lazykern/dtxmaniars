@@ -263,7 +263,6 @@ fn should_deselect_on_escape(
 /// Esc: on Widgets, first press deselects; otherwise it closes the editor
 /// (pause is gated off while open).
 pub(super) fn close_on_escape(
-    keys: Res<ButtonInput<KeyCode>>,
     mut close_requests: MessageReader<super::EditorCloseRequest>,
     active: Res<super::tabs::ActiveTab>,
     mut selection: ResMut<Selection>,
@@ -301,7 +300,7 @@ pub(super) fn close_on_escape(
         return;
     }
     let requested = close_requests.read().next().is_some();
-    if requested || keys.just_pressed(KeyCode::Escape) {
+    if requested {
         if should_deselect_on_escape(active.0, selection.0) {
             selection.0 = None;
         } else {
