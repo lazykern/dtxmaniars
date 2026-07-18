@@ -239,12 +239,19 @@ pub fn plugin(app: &mut App) {
         .init_resource::<LoadDiagnostics>()
         .add_systems(
             OnEnter(AppState::SongLoading),
-            (reset_advance_gate, start_load, spawn_loading).chain(),
+            (
+                push_song_loading_context,
+                reset_advance_gate,
+                start_load,
+                spawn_loading,
+            )
+                .chain(),
         )
         .add_systems(OnEnter(AppState::SongLoading), persist_last_played)
         .add_systems(
             OnExit(AppState::SongLoading),
             (
+                pop_song_loading_context,
                 stop_nowloading,
                 clear_required_audio,
                 despawn_stage::<LoadingEntity>,
@@ -265,6 +272,14 @@ pub fn plugin(app: &mut App) {
             )
                 .run_if(in_state(AppState::SongLoading)),
         );
+}
+
+fn push_song_loading_context(mut stack: ResMut<game_shell::NavContextStack>) {
+    stack.push(game_shell::NavContext::SongLoading);
+}
+
+fn pop_song_loading_context(mut stack: ResMut<game_shell::NavContextStack>) {
+    stack.pop(game_shell::NavContext::SongLoading);
 }
 
 /// Kick off the background parse. Clears the chart sound bank for the new song
@@ -973,6 +988,25 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn nav_context_loading_exit_pops_only_loading() {
+        let mut app = App::new();
+        app.init_resource::<game_shell::NavContextStack>()
+            .add_systems(Update, pop_song_loading_context);
+        {
+            let mut stack = app
+                .world_mut()
+                .resource_mut::<game_shell::NavContextStack>();
+            stack.push(game_shell::NavContext::SongLoading);
+            stack.push(game_shell::NavContext::ModalDialog);
+        }
+        app.update();
+        assert_eq!(
+            app.world().resource::<game_shell::NavContextStack>().top(),
+            Some(game_shell::NavContext::ModalDialog)
+        );
+    }
 
     #[test]
     fn load_phase_default_is_idle() {

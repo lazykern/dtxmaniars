@@ -153,9 +153,18 @@ pub fn plugin(app: &mut App) {
         .add_message::<HomeCommand>()
         .add_systems(
             OnEnter(AppState::Title),
-            (reset_home_state, refresh_home_readiness, spawn_home).chain(),
+            (
+                push_home_context,
+                reset_home_state,
+                refresh_home_readiness,
+                spawn_home,
+            )
+                .chain(),
         )
-        .add_systems(OnExit(AppState::Title), despawn_stage::<HomeEntity>)
+        .add_systems(
+            OnExit(AppState::Title),
+            (pop_home_context, despawn_stage::<HomeEntity>).chain(),
+        )
         .add_systems(
             Update,
             home_pointer_input
@@ -169,6 +178,14 @@ pub fn plugin(app: &mut App) {
                 .after(game_shell::NavRouterSet)
                 .run_if(in_state(AppState::Title)),
         );
+}
+
+fn push_home_context(mut stack: ResMut<game_shell::NavContextStack>) {
+    stack.push(game_shell::NavContext::Home);
+}
+
+fn pop_home_context(mut stack: ResMut<game_shell::NavContextStack>) {
+    stack.pop(game_shell::NavContext::Home);
 }
 
 fn reset_home_state(mut state: ResMut<HomeState>) {
@@ -764,6 +781,25 @@ mod tests {
     use dtx_ui::widget::nav_legend::{PromptSpec, PromptTrigger};
 
     use super::*;
+
+    #[test]
+    fn nav_context_home_lifecycle_pops_only_home() {
+        let mut app = App::new();
+        app.init_resource::<game_shell::NavContextStack>()
+            .add_systems(Update, pop_home_context);
+        {
+            let mut stack = app
+                .world_mut()
+                .resource_mut::<game_shell::NavContextStack>();
+            stack.push(game_shell::NavContext::Home);
+            stack.push(game_shell::NavContext::ModalDialog);
+        }
+        app.update();
+        assert_eq!(
+            app.world().resource::<game_shell::NavContextStack>().top(),
+            Some(game_shell::NavContext::ModalDialog)
+        );
+    }
 
     #[test]
     fn readiness_rows_never_remove_or_disable_play() {

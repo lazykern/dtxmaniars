@@ -465,7 +465,12 @@ pub fn plugin(app: &mut App) {
         .add_message::<ReadyLaunch>()
         .add_systems(
             OnExit(AppState::SongSelect),
-            (close_song_ready, despawn_stage::<SongReadyEntity>).chain(),
+            (
+                pop_song_ready_contexts,
+                close_song_ready,
+                despawn_stage::<SongReadyEntity>,
+            )
+                .chain(),
         )
         .add_systems(
             Update,
@@ -491,6 +496,7 @@ pub fn plugin(app: &mut App) {
             Update,
             refine_nav_stack_for_ready
                 .in_set(game_shell::NavStackRefineSet)
+                .after(crate::song_select::refine_song_select_context)
                 .run_if(in_state(AppState::SongSelect)),
         )
         .add_systems(Last, clear_ready_action_capture);
@@ -506,20 +512,31 @@ fn refine_nav_stack_for_ready(
 ) {
     use game_shell::NavContext;
     let desired = match state.layer {
-        SongReadyLayer::Closed => return,
+        SongReadyLayer::Closed => NavContext::SongSelectSongs,
         SongReadyLayer::Edit => NavContext::SongReadyEdit,
         SongReadyLayer::Browse | SongReadyLayer::PrimaryDetail => NavContext::SongReadyBrowse,
     };
     if matches!(
         stack.top(),
-        Some(NavContext::SongSelectSongs | NavContext::SongReadyBrowse | NavContext::SongReadyEdit)
+        Some(
+            NavContext::SongSelectSongs
+                | NavContext::SongSelectDifficulty
+                | NavContext::SongReadyBrowse
+                | NavContext::SongReadyEdit
+        )
     ) && stack.top() != Some(desired)
     {
         stack.pop(NavContext::SongSelectSongs);
+        stack.pop(NavContext::SongSelectDifficulty);
         stack.pop(NavContext::SongReadyBrowse);
         stack.pop(NavContext::SongReadyEdit);
         stack.push(desired);
     }
+}
+
+fn pop_song_ready_contexts(mut stack: ResMut<game_shell::NavContextStack>) {
+    stack.pop(game_shell::NavContext::SongReadyBrowse);
+    stack.pop(game_shell::NavContext::SongReadyEdit);
 }
 
 fn clear_ready_action_capture(mut capture: ResMut<ReadyActionCapture>) {
@@ -1682,6 +1699,30 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn nav_context_ready_close_restores_songs_without_disturbing_modal() {
+        let mut app = App::new();
+        app.init_resource::<game_shell::NavContextStack>()
+            .init_resource::<SongReadyState>()
+            .add_systems(Update, refine_nav_stack_for_ready);
+        app.world_mut()
+            .resource_mut::<game_shell::NavContextStack>()
+            .push(game_shell::NavContext::SongReadyBrowse);
+        app.update();
+        assert_eq!(
+            app.world().resource::<game_shell::NavContextStack>().top(),
+            Some(game_shell::NavContext::SongSelectSongs)
+        );
+        app.world_mut()
+            .resource_mut::<game_shell::NavContextStack>()
+            .push(game_shell::NavContext::ModalDialog);
+        app.update();
+        assert_eq!(
+            app.world().resource::<game_shell::NavContextStack>().top(),
+            Some(game_shell::NavContext::ModalDialog)
+        );
+    }
 
     fn has_device_trigger(
         spec: &PromptSpec,

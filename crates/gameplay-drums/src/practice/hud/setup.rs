@@ -248,6 +248,7 @@ pub(super) fn ensure_setup_shell(
     mut selection: ResMut<super::setup_controls::SetupSelection>,
     prompt: Res<super::setup_controls::PracticePresetPrompt>,
     mut preview_geometry: ResMut<PracticePreviewGeometry>,
+    mut stack: ResMut<game_shell::NavContextStack>,
     roots: Query<
         (
             Entity,
@@ -264,6 +265,7 @@ pub(super) fn ensure_setup_shell(
 ) {
     let surface_open = matches!(flow.phase, PracticePhase::Setup | PracticePhase::Editing);
     if !surface_open {
+        stack.pop(game_shell::NavContext::PracticeSetupPreview);
         lifecycle.open = false;
         *focus = PracticeSurfaceFocus::Settings;
         preview_geometry.0 = None;
@@ -1478,7 +1480,10 @@ pub(super) fn animate_setup_transitions(
 pub(super) fn despawn_setup_shell(
     mut commands: Commands,
     roots: Query<Entity, With<PracticeSetupRoot>>,
+    mut stack: ResMut<game_shell::NavContextStack>,
 ) {
+    stack.pop(game_shell::NavContext::PracticeSetupSettings);
+    stack.pop(game_shell::NavContext::PracticeSetupPreview);
     for root in &roots {
         commands.entity(root).despawn();
     }

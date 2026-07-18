@@ -81,13 +81,15 @@ impl Plugin for GameResultsPlugin {
 }
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<SaveStatus>()
+    app.init_resource::<game_shell::NavContextStack>()
+        .init_resource::<SaveStatus>()
         .init_resource::<ResultAnalysis>()
         .init_resource::<ResultDisplaySnapshot>()
         .init_resource::<input::ResultVerb>()
         .add_systems(
             OnEnter(AppState::Result),
             (
+                push_results_context,
                 snapshot_result_analysis_system.run_if(process_result_entry),
                 save_result.run_if(process_result_entry),
                 snapshot_result_display_system.run_if(process_result_entry),
@@ -96,7 +98,10 @@ pub fn plugin(app: &mut App) {
             )
                 .chain(),
         )
-        .add_systems(OnExit(AppState::Result), ui::despawn_result)
+        .add_systems(
+            OnExit(AppState::Result),
+            (pop_results_context, ui::despawn_result).chain(),
+        )
         .add_systems(
             Update,
             (ui::result_pointer_input, ui::scroll_result)
@@ -118,6 +123,14 @@ pub fn plugin(app: &mut App) {
                 .run_if(in_state(AppState::Result))
                 .run_if(result_display_available),
         );
+}
+
+fn push_results_context(mut stack: ResMut<game_shell::NavContextStack>) {
+    stack.push(game_shell::NavContext::Results);
+}
+
+fn pop_results_context(mut stack: ResMut<game_shell::NavContextStack>) {
+    stack.pop(game_shell::NavContext::Results);
 }
 
 fn result_entry(state: &ResultReturnState, display: &ResultDisplaySnapshot) -> ResultEntry {
@@ -468,6 +481,25 @@ fn snapshot_result_analysis(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nav_context_results_exit_pops_only_results() {
+        let mut app = App::new();
+        app.init_resource::<game_shell::NavContextStack>()
+            .add_systems(Update, pop_results_context);
+        {
+            let mut stack = app
+                .world_mut()
+                .resource_mut::<game_shell::NavContextStack>();
+            stack.push(game_shell::NavContext::Results);
+            stack.push(game_shell::NavContext::ModalDialog);
+        }
+        app.update();
+        assert_eq!(
+            app.world().resource::<game_shell::NavContextStack>().top(),
+            Some(game_shell::NavContext::ModalDialog)
+        );
+    }
 
     #[test]
     fn result_pointer_source_and_activation_apply_in_the_same_update() {
