@@ -21,9 +21,12 @@ transition director.
   router envelopes accepted menu intent as `NavAction`, emits live-performance
   verbs separately, tracks intentional input source, and never maps drum lanes
   to navigation.
-- `NavContextStack` is ownership-based: screens and overlays push/pop only
-  their own contexts. The top context owns input; the shell does not replace
-  the stack from a global screen switch.
+- `NavContextStack` is ownership-based: screens and context-owning overlays
+  push/pop only their own contexts. The top context owns input; the shell does
+  not replace the stack from a global screen switch. A guarded local modal
+  without its own stack entry must suppress background readers and consume its
+  active-frame actions exactly once (currently the full-layout profile
+  dialogs).
 - `EGameMode` retains Drums/Guitar runtime vocabulary, but the maintained
   player product defaults to Drums and currently exposes no Guitar selection
   workflow. Enum reachability is not a public support claim.
@@ -48,8 +51,9 @@ Stage systems emit requests and tag stage entities for cleanup; they never
 write `NextState<AppState>` directly. Keep shell types free of concrete
 `gameplay-drums` internals. Current dependencies are `dtx-ui`, `dtx-audio`, and
 `dtx-scoring`; add new Game/Engine edges only for shell-owned coordination.
-Screens consume `NavAction` and own context lifecycle; the shell owns routing,
-guard/source policy, and transition direction, not screen reducers.
+Screens consume keyboard/MIDI `NavAction` and own context lifecycle; pointer
+handlers invoke equivalent reducers and publish `MouseIntent`. The shell owns
+routing, guard/source policy, and transition direction, not screen reducers.
 
 ## Verify
 

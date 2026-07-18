@@ -20,11 +20,18 @@ application architecture under ADR-0010, not reference-mechanics evidence.
   profiles. Lane bindings remain gameplay inputs rather than navigation
   commands.
 - `dtx-input` owns effective binding resolution and input readiness.
-  `game-shell` owns context-based routing from accepted system-verb hits to
-  `NavAction` or live-gameplay delivery.
-- Screens and modal surfaces push and pop only the navigation contexts they
-  own, then consume `NavAction`. They do not replace the whole context stack or
-  translate drum lanes into menu commands.
+  Configured keyboard/MIDI semantic intent resolves there and routes exactly
+  once through `game-shell`'s active context to `NavAction` or live-gameplay
+  delivery.
+- Pointer handlers invoke the equivalent screen action directly and publish
+  intentional mouse-source evidence. Pointer gestures are typed prompt
+  triggers, not configured bindings and not resolver/router inputs.
+- Screens and context-owning overlays push and pop only the navigation
+  contexts they own, then consume keyboard/MIDI `NavAction`. A guarded local
+  modal that does not own a stack entry must suppress background consumers and
+  consume its active-frame actions exactly once; the full-layout profile
+  dialogs are the current exception. No owner replaces the whole stack or
+  translates drum lanes into menu commands.
 - `game-settings` is the only general Settings surface. It owns one draft with
   exactly three independently persisted domains: application config, keyboard
   profile registry, and MIDI profile registry.
@@ -49,10 +56,12 @@ application architecture under ADR-0010, not reference-mechanics evidence.
 
 ## Consequences
 
-Configured keyboard, mouse, and MIDI intent reaches UI consumers through one
-semantic path, and prompt rendering can describe the same effective bindings.
-Adding a navigation verb requires persistence, fallback, routing, prompt, and
-readiness coverage rather than a new lane convention.
+Configured keyboard and MIDI intent reaches UI consumers through one resolver
+and semantic router path, and prompt rendering can describe those effective
+bindings. Pointer handlers produce equivalent screen actions plus intentional
+source tracking while prompts describe their typed gestures. Adding a bound
+navigation verb requires persistence, fallback, routing, prompt, and readiness
+coverage rather than a new lane convention.
 
 Settings validates all three drafts before writing. Each dirty domain then
 uses its established atomic replacement independently. Successful domains
