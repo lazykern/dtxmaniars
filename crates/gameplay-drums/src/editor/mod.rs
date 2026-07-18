@@ -624,8 +624,11 @@ fn resolve_pending_close(
     mut open: ResMut<EditorOpen>,
     prev: Res<PrevAutoplay>,
     mut autoplay: ResMut<crate::autoplay::AutoplayEnabled>,
-    mut editor_session: ResMut<game_shell::EditorSession>,
-    mut return_to: ResMut<game_shell::EditorReturnTo>,
+    mut shell: (
+        ResMut<game_shell::EditorSession>,
+        ResMut<game_shell::EditorReturnTo>,
+        ResMut<crate::orchestrator::DrumsStageCompletion>,
+    ),
     mut requests: MessageWriter<game_shell::TransitionRequest>,
     mut saved_config: ResMut<tabs::SavedConfigDraft>,
     mut config_draft: ResMut<tabs::ConfigDraft>,
@@ -696,8 +699,9 @@ fn resolve_pending_close(
         &mut open,
         &mut autoplay,
         *prev,
-        &mut editor_session,
-        &mut return_to,
+        &mut shell.0,
+        &mut shell.1,
+        &mut shell.2,
         &mut requests,
     );
 }

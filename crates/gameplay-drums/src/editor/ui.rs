@@ -271,8 +271,11 @@ pub(super) fn close_on_escape(
     mut open: ResMut<EditorOpen>,
     prev: Res<super::PrevAutoplay>,
     mut autoplay: ResMut<crate::autoplay::AutoplayEnabled>,
-    mut session: ResMut<game_shell::EditorSession>,
-    mut return_to: ResMut<game_shell::EditorReturnTo>,
+    mut shell: (
+        ResMut<game_shell::EditorSession>,
+        ResMut<game_shell::EditorReturnTo>,
+        ResMut<crate::orchestrator::DrumsStageCompletion>,
+    ),
     mut requests: MessageWriter<game_shell::TransitionRequest>,
     calib: Res<super::calibration::CalibrationState>,
     profile_session: Res<super::profile_state::CustomizeSession>,
@@ -318,8 +321,9 @@ pub(super) fn close_on_escape(
                         &mut open,
                         &mut autoplay,
                         *prev,
-                        &mut session,
-                        &mut return_to,
+                        &mut shell.0,
+                        &mut shell.1,
+                        &mut shell.2,
                         &mut requests,
                     );
                 }

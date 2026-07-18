@@ -56,11 +56,16 @@ pub fn finish_editor_session(
     previous: super::PrevAutoplay,
     session: &mut EditorSession,
     return_to: &mut EditorReturnTo,
+    completion: &mut DrumsStageCompletion,
     requests: &mut MessageWriter<TransitionRequest>,
 ) {
     open.0 = false;
     autoplay.0 = previous.0;
     if session.0 {
+        // AppState remains Performance throughout the fade. Latch the
+        // existing terminal-request guard before clearing the editor session
+        // so chart-end/failure detectors cannot supersede this destination.
+        completion.end_requested = true;
         session.0 = false;
         request_transition(requests, return_to.take_target());
     }
@@ -78,6 +83,7 @@ pub fn apply_close_outcome(
     previous: super::PrevAutoplay,
     session: &mut EditorSession,
     return_to: &mut EditorReturnTo,
+    completion: &mut DrumsStageCompletion,
     requests: &mut MessageWriter<TransitionRequest>,
 ) {
     match outcome {
@@ -86,7 +92,9 @@ pub fn apply_close_outcome(
         }
         super::profile_state::CloseOutcome::Close(_) => {
             *pending = super::profile_state::PendingCloseState::None;
-            finish_editor_session(open, autoplay, previous, session, return_to, requests);
+            finish_editor_session(
+                open, autoplay, previous, session, return_to, completion, requests,
+            );
         }
         super::profile_state::CloseOutcome::StayOpen { failed } => {
             *pending = super::profile_state::PendingCloseState::Pending(
