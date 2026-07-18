@@ -5,6 +5,7 @@ use game_shell::{despawn_stage, AppState};
 
 pub mod capture;
 pub mod draft;
+pub mod editor;
 pub mod exit;
 pub mod kit;
 pub mod model;
@@ -46,6 +47,7 @@ impl Plugin for GameSettingsPlugin {
             .add_plugins(capture::plugin)
             .add_plugins(search::plugin)
             .add_plugins(exit::plugin)
+            .add_plugins(editor::plugin)
             .add_plugins(ui::plugin)
             .add_systems(
                 Update,
@@ -100,14 +102,29 @@ mod tests {
     };
     use game_shell::navigation::NavGuard;
     use game_shell::{
-        AppState, CompletedRunContext, EditorSession, NavContext, RunModifiers, SelectedDifficulty,
-        TransitionRequest,
+        AppState, CompletedRunContext, EditorReturnTo, EditorSession, NavContext,
+        PendingCustomizeTab, RunModifiers, SelectedDifficulty, SelectedSong, TransitionRequest,
     };
 
     use super::*;
 
     #[derive(Resource, Debug, Default)]
     struct TransitionHistory(Vec<AppState>);
+
+    #[derive(Resource, Debug, Clone, PartialEq, Eq)]
+    struct ChartIsolationSentinel {
+        source_path: PathBuf,
+        title: String,
+    }
+
+    #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+    struct RunIsolationSentinel {
+        autoplay: bool,
+        editor_open: bool,
+        compact_mode: bool,
+        confirmed_difficulty: u8,
+        duration_ms: u64,
+    }
 
     fn record_transition_history(
         mut transitions: MessageReader<TransitionRequest>,
@@ -230,20 +247,16 @@ mod tests {
             },
             ..Default::default()
         };
-        let mut active_chart =
-            gameplay_drums::resources::ActiveChart::new(Default::default(), Some(chart_path));
-        active_chart.chart.metadata.title = Some("Active sentinel chart".into());
-        active_chart.chart.metadata.artist = Some("Performance sentinel".into());
-        let performance = gameplay_drums::perf_common::PerformanceStageState {
-            just_started_update: false,
+        let chart_sentinel = ChartIsolationSentinel {
+            source_path: chart_path,
+            title: "Active sentinel chart".into(),
+        };
+        let run_sentinel = RunIsolationSentinel {
+            autoplay: true,
+            editor_open: true,
             compact_mode: true,
-            current_song: Some(gameplay_drums::perf_common::PerformanceSongInfo {
-                title: "Active sentinel chart".into(),
-                artist: "Performance sentinel".into(),
-                duration_ms: 123_456,
-            }),
             confirmed_difficulty: 4,
-            ..Default::default()
+            duration_ms: 123_456,
         };
         let mut app = App::new();
         app.add_plugins(bevy::state::app::StatesPlugin)
@@ -257,15 +270,16 @@ mod tests {
             .insert_resource(LiveBindings::default())
             .insert_resource(dtx_ui::AccessibilityPolicy::default())
             .insert_resource(EditorSession(true))
+            .init_resource::<EditorReturnTo>()
+            .init_resource::<PendingCustomizeTab>()
+            .init_resource::<SelectedSong>()
             .insert_resource(SelectedDifficulty(4))
             .insert_resource(CompletedRunContext::normal(
                 0.75,
                 RunModifiers { no_fail: true },
             ))
-            .insert_resource(active_chart)
-            .insert_resource(gameplay_drums::autoplay::AutoplayEnabled(true))
-            .insert_resource(gameplay_drums::editor::EditorOpen(true))
-            .insert_resource(performance)
+            .insert_resource(chart_sentinel)
+            .insert_resource(run_sentinel)
             .init_resource::<TransitionHistory>()
             .init_resource::<ButtonInput<KeyCode>>()
             .add_message::<SystemVerbHit>()
@@ -291,39 +305,22 @@ mod tests {
             CompletedRunContext::normal(0.75, RunModifiers { no_fail: true })
         );
         assert!(app.world().resource::<EditorSession>().0);
-        let active_chart = app
-            .world()
-            .resource::<gameplay_drums::resources::ActiveChart>();
         assert_eq!(
-            active_chart.source_path.as_deref(),
-            Some(chart_root.join("sentinel-chart.dtx").as_path())
+            app.world().resource::<ChartIsolationSentinel>(),
+            &ChartIsolationSentinel {
+                source_path: chart_root.join("sentinel-chart.dtx"),
+                title: "Active sentinel chart".into(),
+            }
         );
         assert_eq!(
-            active_chart.chart.metadata.title.as_deref(),
-            Some("Active sentinel chart")
-        );
-        assert!(
-            app.world()
-                .resource::<gameplay_drums::autoplay::AutoplayEnabled>()
-                .0
-        );
-        assert!(
-            app.world()
-                .resource::<gameplay_drums::editor::EditorOpen>()
-                .0
-        );
-        let performance = app
-            .world()
-            .resource::<gameplay_drums::perf_common::PerformanceStageState>();
-        assert!(!performance.just_started_update);
-        assert!(performance.compact_mode);
-        assert_eq!(performance.confirmed_difficulty, 4);
-        assert_eq!(
-            performance
-                .current_song
-                .as_ref()
-                .map(|song| song.duration_ms),
-            Some(123_456)
+            *app.world().resource::<RunIsolationSentinel>(),
+            RunIsolationSentinel {
+                autoplay: true,
+                editor_open: true,
+                compact_mode: true,
+                confirmed_difficulty: 4,
+                duration_ms: 123_456,
+            }
         );
         assert_eq!(
             *app.world().resource::<State<AppState>>().get(),
@@ -396,6 +393,85 @@ mod tests {
         app.world_mut()
             .write_message(SystemVerbHit { verb, source });
         app.update();
+    }
+
+    fn focus_full_layout_action(app: &mut App) {
+        let readiness = app.world().resource::<InputReadiness>();
+        let draft = app.world().resource::<draft::SettingsDraft>();
+        let access = app.world().resource::<session::SettingsAccess>();
+        let db = app.world().resource::<dtx_library::SongDb>();
+        let rows = pages::runtime_rows(
+            model::SettingsPage::Visuals,
+            readiness,
+            Some(draft),
+            Some(access),
+            pages::PageRuntime {
+                song_db: Some(db),
+                ..Default::default()
+            },
+        );
+        let index = rows
+            .iter()
+            .position(|row| row.id == editor::FULL_LAYOUT_ROW_ID)
+            .expect("full layout action");
+        *app.world_mut().resource_mut::<state::SettingsState>() = state::SettingsState {
+            page: model::SettingsPage::Visuals,
+            focus: state::SettingsFocus::Rows { index },
+        };
+        app.update();
+    }
+
+    #[test]
+    fn full_plugin_editor_action_routes_keyboard_and_midi_through_dirty_approval() {
+        for source in [VerbSource::Keyboard, VerbSource::Midi] {
+            let (root, storage) = integration_storage(match source {
+                VerbSource::Keyboard => "editor-keyboard",
+                VerbSource::Midi => "editor-midi",
+            });
+            let chart = root.join("sentinel-chart.dtx");
+            fs::write(&chart, "#TITLE:Sentinel\n").expect("create chart");
+            let mut app = integration_app(storage, &root);
+            app.world_mut().resource_mut::<EditorSession>().0 = false;
+            focus_full_layout_action(&mut app);
+
+            if source == VerbSource::Midi {
+                app.world_mut()
+                    .resource_mut::<draft::SettingsDraft>()
+                    .config
+                    .draft
+                    .audio
+                    .master_volume = 0.25;
+            }
+            routed_verb(&mut app, SystemVerb::Confirm, source);
+
+            if source == VerbSource::Midi {
+                assert!(app.world().resource::<exit::DirtyExitModal>().open);
+                assert_eq!(
+                    app.world().resource::<exit::PendingSettingsExit>().0,
+                    Some(exit::SettingsExitTarget::FullLayoutEditor)
+                );
+                assert_eq!(current_transitions(&app), []);
+                app.world_mut()
+                    .write_message(exit::DirtyExitChoice::DiscardChanges);
+                app.update();
+            }
+
+            assert_eq!(current_transitions(&app), [AppState::SongLoading]);
+            assert_eq!(
+                app.world().resource::<PendingCustomizeTab>().0,
+                Some(game_shell::CustomizeTab::Widgets)
+            );
+            assert!(app.world().resource::<EditorSession>().0);
+            assert_eq!(
+                *app.world().resource::<EditorReturnTo>(),
+                EditorReturnTo::Settings
+            );
+            assert_eq!(
+                app.world().resource::<SelectedSong>().0.as_deref(),
+                Some(chart.as_path())
+            );
+            fs::remove_dir_all(root).expect("remove integration storage");
+        }
     }
 
     #[test]

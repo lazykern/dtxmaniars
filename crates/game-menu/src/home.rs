@@ -591,7 +591,7 @@ mod tests {
         world.init_resource::<dtx_library::SongDb>();
         world.insert_resource(game_shell::EditorSession(false));
         world.insert_resource(game_shell::PendingCustomizeTab(None));
-        world.insert_resource(crate::song_select::SelectedSong(None));
+        world.insert_resource(game_shell::SelectedSong(None));
         world
             .resource_mut::<Messages<HomeCommand>>()
             .write(HomeCommand::Settings);
@@ -608,7 +608,7 @@ mod tests {
         assert_eq!(requests, vec![AppState::Settings]);
         assert!(!world.resource::<game_shell::EditorSession>().0);
         assert_eq!(world.resource::<game_shell::PendingCustomizeTab>().0, None);
-        assert_eq!(world.resource::<crate::song_select::SelectedSong>().0, None);
+        assert_eq!(world.resource::<game_shell::SelectedSong>().0, None);
     }
 
     #[test]

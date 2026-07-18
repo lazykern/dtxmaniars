@@ -33,7 +33,8 @@ use game_shell::{
 };
 use gameplay_drums::resources::ActiveChart as DrumsActiveChart;
 
-use crate::song_select::{SelectedSong, Selection, SongSelectSelection};
+use crate::song_select::{Selection, SongSelectSelection};
+use game_shell::SelectedSong;
 
 #[derive(Component)]
 pub struct LoadingEntity;

@@ -26,6 +26,10 @@ pub struct SettingsExitApproved(pub SettingsExitTarget);
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct PendingSettingsExit(pub Option<SettingsExitTarget>);
 
+/// Ordered dirty-exit arbitration boundary consumed by approved destinations.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct SettingsExitArbitrationSet;
+
 #[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirtyExitChoice {
     KeepEditing,
@@ -284,6 +288,7 @@ pub(super) fn plugin(app: &mut App) {
                 route_approved_home,
             )
                 .chain()
+                .in_set(SettingsExitArbitrationSet)
                 .run_if(in_state(AppState::Settings)),
         );
 }
