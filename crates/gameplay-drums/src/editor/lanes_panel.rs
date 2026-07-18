@@ -297,6 +297,8 @@ pub(super) fn plugin(app: &mut App) {
     app.add_systems(
         Update,
         lanes_nav_consumer
+            .in_set(super::EditorNavConsumerSet)
+            .after(game_shell::NavRouterSet)
             .after(super::ui::close_on_escape)
             .before(mirror_lane_edits_to_draft)
             .run_if(super::editor_open)

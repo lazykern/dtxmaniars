@@ -115,6 +115,12 @@ pub struct EditorPickSet;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EditorGestureSet;
 
+/// Editor systems that consume router-delivered semantic navigation. Modal
+/// handlers run after this set so an action that dismisses a dialog cannot
+/// also reach the newly uncovered surface in the same frame.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct EditorNavConsumerSet;
+
 /// Update-schedule boundary for editor systems that may persist canonical
 /// keyboard or MIDI profile state.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -213,9 +219,11 @@ pub fn plugin(app: &mut App) {
 /// program, not this refactor.
 fn sync_raw_input_owned(
     capture: Res<bindings_capture::CaptureState>,
+    dialog: Res<profile_dialog::ProfileDialogState>,
     mut owned: ResMut<dtx_input::RawInputOwned>,
 ) {
-    let next = !matches!(*capture, bindings_capture::CaptureState::Idle);
+    let next = !matches!(*capture, bindings_capture::CaptureState::Idle)
+        || matches!(*dialog, profile_dialog::ProfileDialogState::Name { .. });
     if owned.0 != next {
         owned.0 = next;
     }
@@ -748,6 +756,7 @@ mod tests {
     fn raw_input_owned_tracks_capture_state() {
         let mut app = App::new();
         app.init_resource::<bindings_capture::CaptureState>()
+            .init_resource::<profile_dialog::ProfileDialogState>()
             .init_resource::<dtx_input::RawInputOwned>()
             .add_systems(Update, sync_raw_input_owned);
 
@@ -765,6 +774,15 @@ mod tests {
             bindings_capture::CaptureState::Idle;
         app.update();
         assert!(!app.world().resource::<dtx_input::RawInputOwned>().0);
+
+        *app.world_mut()
+            .resource_mut::<profile_dialog::ProfileDialogState>() =
+            profile_dialog::open_name_dialog(profile_dialog::NameAction::SaveAs, "Desk".into());
+        app.update();
+        assert!(
+            app.world().resource::<dtx_input::RawInputOwned>().0,
+            "name entry exclusively owns raw keyboard text and submit/cancel keys"
+        );
     }
 
     // ===== Profile registry engine (pure reducers + closure-injected I/O) =====
