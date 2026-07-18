@@ -16,22 +16,27 @@ use gameplay_drums::{
         },
         EditorOpen, PrevAutoplay,
     },
+    orchestrator::DrumsStageCompletion,
 };
 
 fn run_finish_editor_session(
     mut open: ResMut<EditorOpen>,
     mut autoplay: ResMut<AutoplayEnabled>,
     previous: Res<PrevAutoplay>,
-    mut session: ResMut<EditorSession>,
-    mut return_to: ResMut<EditorReturnTo>,
+    mut shell: (
+        ResMut<EditorSession>,
+        ResMut<EditorReturnTo>,
+        ResMut<DrumsStageCompletion>,
+    ),
     mut requests: MessageWriter<TransitionRequest>,
 ) {
     finish_editor_session(
         &mut open,
         &mut autoplay,
         *previous,
-        &mut session,
-        &mut return_to,
+        &mut shell.0,
+        &mut shell.1,
+        &mut shell.2,
         &mut requests,
     );
 }
@@ -57,8 +62,11 @@ fn run_cancelled_close(
     mut open: ResMut<EditorOpen>,
     mut autoplay: ResMut<AutoplayEnabled>,
     previous: Res<PrevAutoplay>,
-    mut session: ResMut<EditorSession>,
-    mut return_to: ResMut<EditorReturnTo>,
+    mut shell: (
+        ResMut<EditorSession>,
+        ResMut<EditorReturnTo>,
+        ResMut<DrumsStageCompletion>,
+    ),
     mut requests: MessageWriter<TransitionRequest>,
 ) {
     apply_close_outcome(
@@ -68,8 +76,9 @@ fn run_cancelled_close(
         &mut open,
         &mut autoplay,
         *previous,
-        &mut session,
-        &mut return_to,
+        &mut shell.0,
+        &mut shell.1,
+        &mut shell.2,
         &mut requests,
     );
 }
@@ -79,8 +88,11 @@ fn run_failed_save_close(
     mut open: ResMut<EditorOpen>,
     mut autoplay: ResMut<AutoplayEnabled>,
     previous: Res<PrevAutoplay>,
-    mut session: ResMut<EditorSession>,
-    mut return_to: ResMut<EditorReturnTo>,
+    mut shell: (
+        ResMut<EditorSession>,
+        ResMut<EditorReturnTo>,
+        ResMut<DrumsStageCompletion>,
+    ),
     mut requests: MessageWriter<TransitionRequest>,
 ) {
     apply_close_outcome(
@@ -92,8 +104,9 @@ fn run_failed_save_close(
         &mut open,
         &mut autoplay,
         *previous,
-        &mut session,
-        &mut return_to,
+        &mut shell.0,
+        &mut shell.1,
+        &mut shell.2,
         &mut requests,
     );
 }
@@ -103,8 +116,11 @@ fn run_approved_dirty_close(
     mut open: ResMut<EditorOpen>,
     mut autoplay: ResMut<AutoplayEnabled>,
     previous: Res<PrevAutoplay>,
-    mut session: ResMut<EditorSession>,
-    mut return_to: ResMut<EditorReturnTo>,
+    mut shell: (
+        ResMut<EditorSession>,
+        ResMut<EditorReturnTo>,
+        ResMut<DrumsStageCompletion>,
+    ),
     mut requests: MessageWriter<TransitionRequest>,
 ) {
     apply_close_outcome(
@@ -114,8 +130,9 @@ fn run_approved_dirty_close(
         &mut open,
         &mut autoplay,
         *previous,
-        &mut session,
-        &mut return_to,
+        &mut shell.0,
+        &mut shell.1,
+        &mut shell.2,
         &mut requests,
     );
 }
@@ -131,6 +148,7 @@ fn guarded_close_app() -> App {
     .insert_resource(PrevAutoplay(false))
     .insert_resource(EditorSession(true))
     .insert_resource(EditorReturnTo::Settings)
+    .init_resource::<DrumsStageCompletion>()
     .add_message::<TransitionRequest>();
     app
 }
@@ -161,6 +179,7 @@ fn runtime_finalizer_restores_previous_autoplay_and_requests_settings_once() {
         .insert_resource(PrevAutoplay(false))
         .insert_resource(EditorSession(true))
         .insert_resource(EditorReturnTo::Settings)
+        .init_resource::<DrumsStageCompletion>()
         .add_message::<TransitionRequest>();
 
     app.world_mut()
@@ -170,6 +189,7 @@ fn runtime_finalizer_restores_previous_autoplay_and_requests_settings_once() {
     assert!(!app.world().resource::<EditorOpen>().0);
     assert!(!app.world().resource::<AutoplayEnabled>().0);
     assert!(!app.world().resource::<EditorSession>().0);
+    assert!(app.world().resource::<DrumsStageCompletion>().end_requested);
     assert_eq!(
         *app.world().resource::<EditorReturnTo>(),
         EditorReturnTo::Legacy
@@ -194,6 +214,55 @@ fn runtime_finalizer_restores_previous_autoplay_and_requests_settings_once() {
 }
 
 #[test]
+fn stage_end_detector_cannot_overwrite_editor_destination_during_fade() {
+    use gameplay_drums::{
+        orchestrator::detect_end_of_stage,
+        resources::{
+            ActiveChart, Combo, DrumScoring, EffectivePlaybackRate, GameplayClock, JudgmentCounts,
+            Score,
+        },
+    };
+
+    let mut app = App::new();
+    app.insert_resource(EditorOpen(true))
+        .insert_resource(AutoplayEnabled(true))
+        .insert_resource(PrevAutoplay(false))
+        .insert_resource(EditorSession(true))
+        .insert_resource(EditorReturnTo::Settings)
+        .init_resource::<ActiveChart>()
+        .init_resource::<Score>()
+        .init_resource::<DrumScoring>()
+        .init_resource::<JudgmentCounts>()
+        .init_resource::<Combo>()
+        .init_resource::<EffectivePlaybackRate>()
+        .init_resource::<game_shell::CompletedRunContext>()
+        .add_message::<TransitionRequest>()
+        .add_systems(
+            Update,
+            run_finish_editor_session.before(detect_end_of_stage),
+        )
+        .add_systems(Update, detect_end_of_stage);
+    let mut clock = GameplayClock::default();
+    clock.start_wall_clock();
+    clock.current_ms = 1_000;
+    app.insert_resource(clock)
+        .insert_resource(DrumsStageCompletion {
+            chart_end_ms: 500,
+            ..default()
+        });
+
+    app.update();
+
+    let targets = app
+        .world()
+        .resource::<Messages<TransitionRequest>>()
+        .iter_current_update_messages()
+        .map(|request| request.0)
+        .collect::<Vec<_>>();
+    assert_eq!(targets, vec![AppState::Settings]);
+}
+
+#[test]
 fn runtime_legacy_finalizer_restores_true_autoplay_and_requests_title() {
     let mut app = App::new();
     app.insert_resource(EditorOpen(true))
@@ -201,6 +270,7 @@ fn runtime_legacy_finalizer_restores_true_autoplay_and_requests_title() {
         .insert_resource(PrevAutoplay(true))
         .insert_resource(EditorSession(true))
         .insert_resource(EditorReturnTo::Legacy)
+        .init_resource::<DrumsStageCompletion>()
         .add_message::<TransitionRequest>();
     app.world_mut()
         .run_system_once(run_finish_editor_session)
