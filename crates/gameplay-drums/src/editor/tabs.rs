@@ -30,7 +30,7 @@ pub(super) fn plugin(app: &mut App) {
         );
 }
 
-/// Which Customize tab is currently shown. Defaults to Widgets (F2 landing).
+/// Which full-layout tab is currently shown. Defaults to Widgets.
 #[derive(Resource, Debug, Clone, Copy)]
 pub struct ActiveTab(pub CustomizeTab);
 
@@ -92,11 +92,11 @@ fn sync_active_tab_on_open(
     }
     draft.0 = dtx_config::load(&dtx_config::default_path());
     saved.0 = draft.0.clone();
-    if let Some(tab) = pending.0.take() {
-        active.0 = tab;
-    } else {
-        active.0 = CustomizeTab::Widgets;
-    }
+    active.0 = pending
+        .0
+        .take()
+        .map(CustomizeTab::visible_or_widgets)
+        .unwrap_or(CustomizeTab::Widgets);
 }
 
 fn handle_config_draft_actions(
@@ -279,6 +279,22 @@ mod tests {
     #[test]
     fn active_tab_defaults_to_widgets() {
         assert_eq!(ActiveTab::default().0, CustomizeTab::Widgets);
+    }
+
+    #[test]
+    fn opening_normalizes_non_visible_pending_tab_to_widgets() {
+        let mut app = App::new();
+        app.insert_resource(super::super::EditorOpen(true))
+            .insert_resource(PendingCustomizeTab(Some(CustomizeTab::Controls)))
+            .init_resource::<ActiveTab>()
+            .init_resource::<ConfigDraft>()
+            .init_resource::<SavedConfigDraft>()
+            .add_systems(Update, sync_active_tab_on_open);
+
+        app.update();
+
+        assert_eq!(app.world().resource::<ActiveTab>().0, CustomizeTab::Widgets);
+        assert_eq!(app.world().resource::<PendingCustomizeTab>().0, None);
     }
 
     #[test]

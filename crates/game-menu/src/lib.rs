@@ -20,7 +20,6 @@ pub mod song_loading;
 pub mod song_ready;
 pub mod song_select;
 pub mod startup;
-pub mod title;
 
 pub use game_shell::SelectedSong;
 
