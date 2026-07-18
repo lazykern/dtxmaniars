@@ -64,8 +64,19 @@ fn keyboard_can_enter(tab: CustomizeTab) -> bool {
 /// once in adjust mode; the keyboard uses Dec/Inc directly.
 fn adjust_delta(verb: SystemVerb, source: InputSource) -> Option<i32> {
     match (verb, source) {
-        (SystemVerb::NavigateUp, InputSource::MidiKit) | (SystemVerb::Decrease, _) => Some(-1),
-        (SystemVerb::NavigateDown, InputSource::MidiKit) | (SystemVerb::Increase, _) => Some(1),
+        (SystemVerb::NavigateUp, InputSource::MidiKit) => Some(-1),
+        (SystemVerb::NavigateDown, InputSource::MidiKit) => Some(1),
+        (verb, _) => horizontal_delta(verb),
+    }
+}
+
+/// Direction shared by configured navigation verbs and explicit adjustment
+/// verbs. LayoutEditor is not an edit router context, so both envelopes are
+/// accepted at the reducer boundary.
+pub(super) fn horizontal_delta(verb: SystemVerb) -> Option<i32> {
+    match verb {
+        SystemVerb::NavigateLeft | SystemVerb::Decrease => Some(-1),
+        SystemVerb::NavigateRight | SystemVerb::Increase => Some(1),
         _ => None,
     }
 }
@@ -76,7 +87,6 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                keyboard_emit_nav,
                 settings_nav_consumer,
                 update_focus_rings,
                 update_tab_bar_focus,
@@ -162,50 +172,11 @@ fn update_stepper_glyphs(
     }
 }
 
-/// Keyboard → `NavAction`. PageUp/PageDown stay a raw tab-switch shortcut from
-/// any level; ←/→ switch tabs only while focus is on the bar (Rail level).
-fn keyboard_emit_nav(
-    keys: Res<ButtonInput<KeyCode>>,
-    mut active: ResMut<super::tabs::ActiveTab>,
-    mut out: MessageWriter<NavAction>,
-) {
-    let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
-    if ctrl {
-        return;
-    }
-    if keys.just_pressed(KeyCode::PageDown) {
-        active.0 = active.0.next();
-        return;
-    } else if keys.just_pressed(KeyCode::PageUp) {
-        active.0 = active.0.prev();
-        return;
-    }
-    let coarse = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-    let verb = if keys.just_pressed(KeyCode::ArrowDown) {
-        SystemVerb::NavigateDown
-    } else if keys.just_pressed(KeyCode::ArrowUp) {
-        SystemVerb::NavigateUp
-    } else if keys.just_pressed(KeyCode::ArrowRight) {
-        SystemVerb::Increase
-    } else if keys.just_pressed(KeyCode::ArrowLeft) {
-        SystemVerb::Decrease
-    } else if keys.just_pressed(KeyCode::Enter) {
-        SystemVerb::Confirm
-    } else {
-        return;
-    };
-    out.write(NavAction {
-        verb,
-        source: InputSource::Keyboard,
-        coarse,
-        repeated: false,
-    });
-}
-
 fn settings_nav_consumer(
     mut actions: MessageReader<NavAction>,
     controls_focus: Res<super::controls_panel::ControlsFocus>,
     lanes_focus: Res<super::lanes_panel::LanesFocus>,
+    selection: Res<super::drag::Selection>,
     mut active: ResMut<super::tabs::ActiveTab>,
     mut focused: ResMut<FocusedRow>,
     mut level: ResMut<NavLevel>,
@@ -226,21 +197,40 @@ fn settings_nav_consumer(
         };
     }
     for action in actions.read() {
+        if action.verb == SystemVerb::PreviousPage {
+            active.0 = active.0.prev();
+            continue;
+        }
+        if action.verb == SystemVerb::NextPage {
+            active.0 = active.0.next();
+            continue;
+        }
+        let subtab_captured = subtab_focus_captured(active.0, *controls_focus, *lanes_focus);
+        let widget_captured = active.0 == CustomizeTab::Widgets && selection.0.is_some();
+        if action.verb == SystemVerb::Back && !subtab_captured {
+            close.write(super::EditorCloseRequest);
+            continue;
+        }
         // A kit tab whose own focus machine is below the tab bar owns
         // Dec/Inc (segment toggle / width adjust) — don't also switch tabs.
-        if action.source == InputSource::Keyboard
-            && matches!(action.verb, SystemVerb::Decrease | SystemVerb::Increase)
-            && matches!(*level, NavLevel::Rail)
-            && subtab_focus_captured(active.0, *controls_focus, *lanes_focus)
-        {
-            continue;
+        if matches!(*level, NavLevel::Rail) {
+            if subtab_captured || widget_captured {
+                if horizontal_delta(action.verb).is_some() {
+                    continue;
+                }
+            } else if let Some(delta) = horizontal_delta(action.verb) {
+                active.0 = if delta < 0 {
+                    active.0.prev()
+                } else {
+                    active.0.next()
+                };
+                continue;
+            }
         }
         let items = crate::editor::settings_data::settings_items(active.0);
         match action.source {
             InputSource::Keyboard => match &mut *level {
                 NavLevel::Rail => match action.verb {
-                    SystemVerb::Decrease => active.0 = active.0.prev(),
-                    SystemVerb::Increase => active.0 = active.0.next(),
                     SystemVerb::NavigateDown | SystemVerb::Confirm
                         if keyboard_can_enter(active.0) && !items.is_empty() =>
                     {
@@ -333,6 +323,67 @@ fn settings_nav_consumer(
 mod tests {
     use super::*;
 
+    #[test]
+    fn horizontal_navigation_and_adjustment_verbs_have_parity() {
+        assert_eq!(horizontal_delta(SystemVerb::NavigateLeft), Some(-1));
+        assert_eq!(horizontal_delta(SystemVerb::Decrease), Some(-1));
+        assert_eq!(horizontal_delta(SystemVerb::NavigateRight), Some(1));
+        assert_eq!(horizontal_delta(SystemVerb::Increase), Some(1));
+        assert_eq!(horizontal_delta(SystemVerb::NavigateUp), None);
+    }
+
+    #[test]
+    fn keyboard_and_midi_envelopes_apply_exactly_one_horizontal_state_change() {
+        #[derive(Resource, Default)]
+        struct Position(i32);
+
+        fn apply(mut actions: MessageReader<NavAction>, mut position: ResMut<Position>) {
+            for action in actions.read() {
+                if let Some(delta) = horizontal_delta(action.verb) {
+                    position.0 += delta;
+                }
+            }
+        }
+
+        for source in [dtx_input::VerbSource::Keyboard, dtx_input::VerbSource::Midi] {
+            let mut app = App::new();
+            app.add_message::<dtx_input::SystemVerbHit>()
+                .init_resource::<ButtonInput<KeyCode>>()
+                .init_resource::<dtx_input::BindResolver>()
+                .init_resource::<dtx_input::RawInputOwned>()
+                .init_resource::<Position>()
+                .add_plugins(game_shell::navigation::plugin)
+                .add_systems(
+                    Update,
+                    dtx_input::keyboard::keyboard_system_verbs.before(game_shell::NavRouterSet),
+                )
+                .add_systems(Update, apply.after(game_shell::NavRouterSet));
+            app.world_mut()
+                .resource_mut::<game_shell::NavContextStack>()
+                .push(game_shell::NavContext::LayoutEditor);
+            if source == dtx_input::VerbSource::Midi {
+                app.world_mut()
+                    .resource_mut::<game_shell::navigation::NavGuard>()
+                    .force_ready(
+                        game_shell::NavContext::LayoutEditor,
+                        std::time::Instant::now(),
+                    );
+            }
+            if source == dtx_input::VerbSource::Keyboard {
+                app.world_mut()
+                    .resource_mut::<ButtonInput<KeyCode>>()
+                    .press(KeyCode::ArrowRight);
+            } else {
+                app.world_mut().write_message(dtx_input::SystemVerbHit {
+                    verb: SystemVerb::NavigateRight,
+                    source,
+                });
+            }
+            app.update();
+            assert_eq!(app.world().resource::<Position>().0, 1, "{source:?}");
+        }
+    }
+
     /// Mirrors the keyboard arm of `settings_nav_consumer` so the two-level
     /// keyboard model is asserted without booting an App. Must stay in lockstep
     /// with it. `at_rail` mirrors `NavLevel::Rail` vs `NavLevel::Rows`.
@@ -347,16 +398,23 @@ mod tests {
     ) {
         let items = crate::editor::settings_data::settings_items(*active);
         if *at_rail {
-            match verb {
-                SystemVerb::Decrease => *active = active.prev(),
-                SystemVerb::Increase => *active = active.next(),
-                SystemVerb::NavigateDown | SystemVerb::Confirm
-                    if keyboard_can_enter(*active) && !items.is_empty() =>
-                {
-                    *focused = 0;
-                    *at_rail = false;
+            match horizontal_delta(verb) {
+                Some(delta) => {
+                    *active = if delta < 0 {
+                        active.prev()
+                    } else {
+                        active.next()
+                    };
                 }
-                _ => {}
+                None => match verb {
+                    SystemVerb::NavigateDown | SystemVerb::Confirm
+                        if keyboard_can_enter(*active) && !items.is_empty() =>
+                    {
+                        *focused = 0;
+                        *at_rail = false;
+                    }
+                    _ => {}
+                },
             }
             return;
         }
@@ -624,6 +682,7 @@ mod tests {
                 .init_resource::<ButtonInput<KeyCode>>()
                 .init_resource::<crate::editor::controls_panel::ControlsFocus>()
                 .init_resource::<crate::editor::lanes_panel::LanesFocus>()
+                .init_resource::<crate::editor::drag::Selection>()
                 .init_resource::<crate::editor::tabs::ConfigDraft>()
                 .init_resource::<crate::editor::bindings_capture::CaptureState>()
                 .init_resource::<crate::editor::profile_dialog::ProfileDialogState>()
@@ -637,9 +696,12 @@ mod tests {
             app
         }
         fn press_right(app: &mut App) -> CustomizeTab {
-            app.world_mut()
-                .resource_mut::<ButtonInput<KeyCode>>()
-                .press(KeyCode::ArrowRight);
+            app.world_mut().write_message(NavAction {
+                verb: SystemVerb::NavigateRight,
+                source: InputSource::Keyboard,
+                coarse: false,
+                repeated: false,
+            });
             app.update();
             app.world().resource::<crate::editor::tabs::ActiveTab>().0
         }

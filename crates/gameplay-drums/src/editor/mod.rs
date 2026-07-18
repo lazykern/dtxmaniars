@@ -78,9 +78,9 @@ impl Default for PreviewState {
     }
 }
 
-/// Tab is shared: a TAP cycles the widget selection (`drag::cycle_widget_selection`),
-/// only a HOLD peeks. Gate the peek on the same `TAB_TAP_MAX_SECS` threshold the
-/// tap owner uses, else every tap flashes the chrome for a few frames.
+/// Tab is shared: its configured semantic action cycles widget selection,
+/// while a raw HOLD remains the preview-peek accelerator. Delay the peek so a
+/// normal navigation press never flashes the chrome.
 fn update_preview_state(
     open: Res<EditorOpen>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -613,11 +613,9 @@ fn save_dirty_kind(
     }
 }
 
-/// Resolve the dirty-close guard: Enter saves everything, Escape cancels;
-/// Discard requires an explicit dialog action (handled by dialog UI). Close
+/// Resolve the dirty-close guard from the semantic dialog action. Close
 /// finalizes only after a discard or once every dirty save succeeded.
 fn resolve_pending_close(
-    keys: Res<ButtonInput<KeyCode>>,
     mut requested: MessageReader<close_dialog::CloseDecisionRequest>,
     mut pending: ResMut<profile_state::PendingCloseState>,
     mut session: ResMut<profile_state::CustomizeSession>,
@@ -637,24 +635,15 @@ fn resolve_pending_close(
     mut save_error: ResMut<footer::EditorSaveError>,
     mut input_commits: MessageWriter<dtx_input::CommittedInputProfilesChanged>,
 ) {
-    // Skip the frame the guard was armed (or updated): the Esc/Enter press
-    // that raised it must not immediately resolve it.
+    // Skip the frame the guard was armed (or updated): the action that raised
+    // it must not immediately resolve it.
     if pending.is_changed() {
         return;
     }
     let profile_state::PendingCloseState::Pending(close) = pending.clone() else {
         return;
     };
-    let decision = requested
-        .read()
-        .map(|request| request.0)
-        .last()
-        .or_else(|| {
-            profile_state::close_decision_for_key(
-                keys.just_pressed(KeyCode::Enter),
-                keys.just_pressed(KeyCode::Escape),
-            )
-        });
+    let decision = requested.read().map(|request| request.0).last();
     let Some(decision) = decision else {
         return;
     };

@@ -255,8 +255,8 @@ pub(super) fn controls_nav_consumer(
     // does a `mem::take` on `CaptureState` every frame, so the change tick is
     // always set and testing it would dead-lock this consumer forever. The
     // two self-capture hazards are already closed elsewhere — we run
-    // `.after(capture_binding)`, and `keyboard_emit_nav` is gated on
-    // `not(capture_active)` so a capture keypress emits no verb at all.
+    // `.after(capture_binding)`, and capture ownership suppresses configured
+    // keyboard verbs while the editor navigation chain is gated off.
     if !matches!(*capture, CaptureState::Idle) {
         actions.clear();
         return;

@@ -91,21 +91,10 @@ pub(super) fn route_verbs(
     mut menu_out: MessageWriter<NavAction>,
     mut live_out: MessageWriter<LiveVerb>,
 ) {
-    use dtx_input::bindings::VerbScope;
     let now = Instant::now();
     guard.sync(stack.top(), now);
     let coarse = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
     for hit in hits.read() {
-        // Transitional: the layout editor still runs its own
-        // keyboard→NavAction emitters; skip keyboard menu delivery there
-        // to avoid double-driving it until the editor migrates. MIDI menu
-        // verbs DO route to the editor (they replaced the pad mapper).
-        if hit.verb.activation_scope() != VerbScope::LiveSystem
-            && hit.source == dtx_input::VerbSource::Keyboard
-            && matches!(stack.top(), Some(NavContext::LayoutEditor))
-        {
-            continue;
-        }
         match route(stack.top(), hit.verb, hit.source, coarse, &mut guard, now) {
             Routed::Menu(action) => {
                 last_source.0 = action.source;
@@ -499,36 +488,38 @@ mod tests {
         assert!(verbs.contains(&SystemVerb::NavigateUp));
     }
 
-    /// MIDI HT/LT arrive as NavigateLeft/Right; the layout editor's panels
-    /// consume Decrease/Increase, so LayoutEditor is an edit context and the
-    /// router translates (pad parity with the retired pad mapper).
+    /// Layout editor reducers accept both navigation and adjustment verbs, so
+    /// the router preserves the configured envelope for keyboard and MIDI.
     #[test]
-    fn layout_editor_translates_midi_horizontal_navigation_to_adjustment() {
+    fn layout_editor_preserves_horizontal_navigation_for_keyboard_and_midi() {
         let now = Instant::now();
         let mut guard = fresh_guard();
-        guard.force_ready(NavContext::LayoutEditor, now);
-        assert_eq!(
-            route(
-                Some(NavContext::LayoutEditor),
-                SystemVerb::NavigateLeft,
-                VerbSource::Midi,
-                false,
-                &mut guard,
-                now,
-            ),
-            Routed::Menu(NavAction {
-                verb: SystemVerb::Decrease,
-                source: InputSource::MidiKit,
-                coarse: false,
-                repeated: false,
-            })
-        );
+        for (source, expected_source) in [
+            (VerbSource::Keyboard, InputSource::Keyboard),
+            (VerbSource::Midi, InputSource::MidiKit),
+        ] {
+            guard.force_ready(NavContext::LayoutEditor, now);
+            assert_eq!(
+                route(
+                    Some(NavContext::LayoutEditor),
+                    SystemVerb::NavigateLeft,
+                    source,
+                    false,
+                    &mut guard,
+                    now,
+                ),
+                Routed::Menu(NavAction {
+                    verb: SystemVerb::NavigateLeft,
+                    source: expected_source,
+                    coarse: false,
+                    repeated: false,
+                })
+            );
+        }
     }
 
-    /// Transitional: the layout editor still emits its own keyboard
-    /// NavActions, so the router skips keyboard menu delivery there.
     #[test]
-    fn route_verbs_system_skips_keyboard_menu_delivery_in_layout_editor() {
+    fn route_verbs_system_delivers_one_keyboard_action_in_layout_editor() {
         let mut app = router_app();
         app.world_mut()
             .resource_mut::<NavContextStack>()
@@ -538,7 +529,15 @@ mod tests {
             source: VerbSource::Keyboard,
         });
         app.update();
-        assert_eq!(menu_actions(&app), vec![]);
+        assert_eq!(
+            menu_actions(&app),
+            vec![NavAction {
+                verb: SystemVerb::NavigateDown,
+                source: InputSource::Keyboard,
+                coarse: false,
+                repeated: false,
+            }]
+        );
     }
 
     /// End-to-end wiring: a keyboard Pause hit through the system produces a

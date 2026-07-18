@@ -154,20 +154,12 @@ pub fn reduce_lanes_nav(
             _ => (focus, selected, LanesNavEffect::None),
         },
         LanesFocus::Detail => match verb {
-            SystemVerb::Decrease => (
+            verb if super::keyboard_nav::horizontal_delta(verb).is_some() => (
                 focus,
                 selected,
                 LanesNavEffect::AdjustWidth {
                     index: selected,
-                    dir: -1,
-                },
-            ),
-            SystemVerb::Increase => (
-                focus,
-                selected,
-                LanesNavEffect::AdjustWidth {
-                    index: selected,
-                    dir: 1,
+                    dir: super::keyboard_nav::horizontal_delta(verb).unwrap_or_default(),
                 },
             ),
             SystemVerb::NavigateUp | SystemVerb::Back => {
@@ -181,7 +173,7 @@ pub fn reduce_lanes_nav(
     }
 }
 
-/// Keyboard-only `NavAction` consumer for the Lanes tab. All focus/selection
+/// Semantic `NavAction` consumer for the Lanes tab. All focus/selection
 /// transitions go through the pure `reduce_lanes_nav`; this driver applies
 /// the returned effects: `Reorder` = one undo snapshot PER keypress + the
 /// same adjacent-swap walk mouse drag uses; `AdjustWidth` = one undo
@@ -191,7 +183,6 @@ pub fn reduce_lanes_nav(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn lanes_nav_consumer(
     mut actions: MessageReader<game_shell::NavAction>,
-    keys: Res<ButtonInput<KeyCode>>,
     open: Res<super::EditorOpen>,
     active: Res<super::tabs::ActiveTab>,
     layouts: Res<WidgetLayouts>,
@@ -201,7 +192,7 @@ pub(super) fn lanes_nav_consumer(
     mut undo: ResMut<UndoStack>,
     mut width_undo_pushed: Local<bool>,
 ) {
-    use game_shell::{InputSource, SystemVerb};
+    use game_shell::SystemVerb;
 
     // A Customize session that ended mid-edit in Detail (Esc, or the song
     // ending) leaves BOTH the focus level and the once-per-visit width snapshot
@@ -218,14 +209,10 @@ pub(super) fn lanes_nav_consumer(
     if *focus != LanesFocus::Detail {
         *width_undo_pushed = false;
     }
-    let mut pending: Vec<(SystemVerb, bool)> = actions
+    let pending: Vec<(SystemVerb, bool)> = actions
         .read()
-        .filter(|action| action.source == InputSource::Keyboard)
         .map(|action| (action.verb, action.coarse))
         .collect();
-    if *focus == LanesFocus::Detail && keys.just_pressed(KeyCode::Escape) {
-        pending.push((SystemVerb::Back, false));
-    }
     for (verb, coarse) in pending {
         let lane_count = lanes.0.lanes.len();
         let cursor = selected.0.unwrap_or(0).min(lane_count.saturating_sub(1));
@@ -972,6 +959,22 @@ mod tests {
     }
 
     #[test]
+    fn lanes_detail_navigation_and_adjustment_verbs_have_parity() {
+        for verb in [SystemVerb::NavigateLeft, SystemVerb::Decrease] {
+            assert_eq!(
+                reduce_lanes_nav(LanesFocus::Detail, 3, 5, verb, false).2,
+                LanesNavEffect::AdjustWidth { index: 3, dir: -1 }
+            );
+        }
+        for verb in [SystemVerb::NavigateRight, SystemVerb::Increase] {
+            assert_eq!(
+                reduce_lanes_nav(LanesFocus::Detail, 3, 5, verb, false).2,
+                LanesNavEffect::AdjustWidth { index: 3, dir: 1 }
+            );
+        }
+    }
+
+    #[test]
     fn lanes_detail_back_returns_to_rows_keeping_selection() {
         let (focus, selected, effect) =
             reduce_lanes_nav(LanesFocus::Detail, 4, 6, SystemVerb::Back, false);
@@ -989,8 +992,7 @@ mod tests {
         use crate::widget_layout::WidgetLayouts;
 
         let mut app = App::new();
-        app.init_resource::<ButtonInput<KeyCode>>()
-            .init_resource::<LanesFocus>()
+        app.init_resource::<LanesFocus>()
             .init_resource::<SelectedLane>()
             .init_resource::<Lanes>()
             .init_resource::<WidgetLayouts>()
@@ -1041,14 +1043,8 @@ mod tests {
             w1 - w0
         );
 
-        // Esc backs out to Rows (does not close the surface — gated in ui.rs).
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::Escape);
-        app.update();
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .clear();
+        // Semantic Back exits Detail without closing the surface.
+        nav(&mut app, SystemVerb::Back, false);
         assert_eq!(*app.world().resource::<LanesFocus>(), LanesFocus::Rows);
 
         // Second Detail visit: width undo re-arms → one MORE snapshot.

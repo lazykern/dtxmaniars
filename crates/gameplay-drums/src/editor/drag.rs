@@ -65,6 +65,20 @@ pub fn clamp_scale(s: f32) -> f32 {
     s.clamp(MIN_WIDGET_SCALE, MAX_WIDGET_SCALE)
 }
 
+/// Ref-px nudge for one semantic action. Both configured navigation verbs and
+/// explicit adjustment verbs are accepted horizontally.
+pub fn widget_nudge_delta(verb: game_shell::SystemVerb, coarse: bool) -> Vec2 {
+    let step = if coarse { 8.0 } else { 1.0 };
+    if let Some(delta) = super::keyboard_nav::horizontal_delta(verb) {
+        return Vec2::new(delta as f32 * step, 0.0);
+    }
+    match verb {
+        game_shell::SystemVerb::NavigateUp => Vec2::new(0.0, -step),
+        game_shell::SystemVerb::NavigateDown => Vec2::new(0.0, step),
+        _ => Vec2::ZERO,
+    }
+}
+
 /// First edit converts a Natural widget to Anchored, capturing its current
 /// visual position so nothing jumps. Keeps existing anchor/origin values.
 pub fn ensure_anchored(
@@ -291,7 +305,7 @@ fn update_gesture(
 
 /// Arrow keys nudge the selected widget (1 ref-px; Shift = 8).
 fn nudge_selected_widget(
-    keys: Res<ButtonInput<KeyCode>>,
+    mut actions: MessageReader<game_shell::NavAction>,
     selection: Res<Selection>,
     aabbs: Res<super::picking::WidgetAabbs>,
     pfl: Res<crate::layout::PlayfieldLayout>,
@@ -301,23 +315,11 @@ fn nudge_selected_widget(
     let Some(kind) = selection.0 else {
         return;
     };
-    let step = if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) {
-        8.0
-    } else {
-        1.0
-    };
     let mut d = (0.0f32, 0.0f32);
-    if keys.just_pressed(KeyCode::ArrowLeft) {
-        d.0 -= step;
-    }
-    if keys.just_pressed(KeyCode::ArrowRight) {
-        d.0 += step;
-    }
-    if keys.just_pressed(KeyCode::ArrowUp) {
-        d.1 -= step;
-    }
-    if keys.just_pressed(KeyCode::ArrowDown) {
-        d.1 += step;
+    for action in actions.read() {
+        let delta = widget_nudge_delta(action.verb, action.coarse);
+        d.0 += delta.x;
+        d.1 += delta.y;
     }
     if d != (0.0, 0.0) {
         // Nudge steps are ref-px; clamp in scene px against the window bounds.
@@ -333,9 +335,8 @@ fn nudge_selected_widget(
     }
 }
 
-/// A Tab press released within this window is a "tap" (cycle selection);
-/// anything longer was the existing hold-to-peek (`update_preview_state`)
-/// and must not move the selection.
+/// Delay before a held Tab becomes the raw preview-peek accelerator. The
+/// configured Tab navigation action is routed separately as `NextTab`.
 pub(super) const TAB_TAP_MAX_SECS: f32 = 0.25;
 
 /// Next/previous widget in the sidebar list order (`WidgetKind::ALL` — the
@@ -350,24 +351,20 @@ pub fn cycle_widget(current: Option<WidgetKind>, reverse: bool) -> WidgetKind {
     }
 }
 
-/// Tab-tap cycles the widget selection (Shift+Tab reverses); a held Tab
-/// stays the play-view peek. Shift is sampled at press time so releasing it
-/// mid-tap still reverses.
+/// Configured NextTab cycles widget selection; PreviousTab reverses it.
 fn cycle_widget_selection(
-    keys: Res<ButtonInput<KeyCode>>,
-    time: Res<Time>,
-    mut pressed: Local<Option<(f32, bool)>>,
+    mut actions: MessageReader<game_shell::NavAction>,
     mut selection: ResMut<Selection>,
 ) {
-    if keys.just_pressed(KeyCode::Tab) {
-        let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-        *pressed = Some((time.elapsed_secs(), shift));
-    }
-    if keys.just_released(KeyCode::Tab) {
-        if let Some((at, shift)) = pressed.take() {
-            if time.elapsed_secs() - at <= TAB_TAP_MAX_SECS {
-                selection.0 = Some(cycle_widget(selection.0, shift));
+    for action in actions.read() {
+        match action.verb {
+            game_shell::SystemVerb::NextTab => {
+                selection.0 = Some(cycle_widget(selection.0, false));
             }
+            game_shell::SystemVerb::PreviousTab => {
+                selection.0 = Some(cycle_widget(selection.0, true));
+            }
+            _ => {}
         }
     }
 }
@@ -388,6 +385,26 @@ mod tests {
         // Reverse walk + wrap.
         assert_eq!(cycle_widget(Some(all[1]), true), all[0]);
         assert_eq!(cycle_widget(Some(all[0]), true), all[all.len() - 1]);
+    }
+
+    #[test]
+    fn widget_nudge_accepts_navigation_and_adjustment_envelopes() {
+        assert_eq!(
+            widget_nudge_delta(game_shell::SystemVerb::NavigateLeft, false),
+            Vec2::new(-1.0, 0.0)
+        );
+        assert_eq!(
+            widget_nudge_delta(game_shell::SystemVerb::Decrease, false),
+            Vec2::new(-1.0, 0.0)
+        );
+        assert_eq!(
+            widget_nudge_delta(game_shell::SystemVerb::NavigateRight, true),
+            Vec2::new(8.0, 0.0)
+        );
+        assert_eq!(
+            widget_nudge_delta(game_shell::SystemVerb::Increase, true),
+            Vec2::new(8.0, 0.0)
+        );
     }
 
     #[test]

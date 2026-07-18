@@ -218,12 +218,9 @@ fn handle_buttons(
     }
 }
 
-/// ←/→ move the focused button (clamped); Enter activates it — the same
-/// `CloseDecisionRequest` a click sends, resolved by `resolve_pending_close`
-/// (whose Enter→SaveAll fallback only fires when no request arrived, so the
-/// focused decision wins).
+/// Semantic ←/→ move the focused button (clamped); Confirm activates it — the
+/// same `CloseDecisionRequest` a click sends to `resolve_pending_close`.
 fn close_dialog_keys(
-    keys: Res<ButtonInput<KeyCode>>,
     mut nav: MessageReader<game_shell::NavAction>,
     pending: Res<PendingCloseState>,
     mut focus: ResMut<CloseDialogFocus>,
@@ -239,26 +236,25 @@ fn close_dialog_keys(
     let mut nav_back = false;
     for action in nav.read() {
         use game_shell::SystemVerb;
-        match action.verb {
-            SystemVerb::Decrease | SystemVerb::NavigateUp => nav_left = true,
-            SystemVerb::Increase | SystemVerb::NavigateDown => nav_right = true,
-            SystemVerb::Confirm => nav_confirm = true,
-            SystemVerb::Back => nav_back = true,
-            _ => {}
+        match super::keyboard_nav::horizontal_delta(action.verb) {
+            Some(-1) => nav_left = true,
+            Some(1) => nav_right = true,
+            _ => match action.verb {
+                SystemVerb::NavigateUp => nav_left = true,
+                SystemVerb::NavigateDown => nav_right = true,
+                SystemVerb::Confirm => nav_confirm = true,
+                SystemVerb::Back => nav_back = true,
+                _ => {}
+            },
         }
     }
-    let next = step_focus(
-        focus.0,
-        CLOSE_DECISIONS.len(),
-        keys.just_pressed(KeyCode::ArrowLeft) || nav_left,
-        keys.just_pressed(KeyCode::ArrowRight) || nav_right,
-    );
+    let next = step_focus(focus.0, CLOSE_DECISIONS.len(), nav_left, nav_right);
     if next != focus.0 {
         focus.0 = next;
     }
-    if keys.just_pressed(KeyCode::Escape) || nav_back {
+    if nav_back {
         requests.write(CloseDecisionRequest(CloseDecision::Cancel));
-    } else if keys.just_pressed(KeyCode::Enter) || nav_confirm {
+    } else if nav_confirm {
         requests.write(CloseDecisionRequest(CLOSE_DECISIONS[focus.0]));
     }
 }
@@ -335,8 +331,7 @@ mod tests {
     #[test]
     fn arrows_move_focus_and_enter_dispatches_focused_decision() {
         let mut app = App::new();
-        app.init_resource::<ButtonInput<KeyCode>>()
-            .init_resource::<CloseDialogFocus>()
+        app.init_resource::<CloseDialogFocus>()
             .insert_resource(PendingCloseState::Pending(PendingClose {
                 intent: CloseIntent::Customize,
                 dirty: vec![ProfileKind::Midi],
@@ -362,18 +357,21 @@ mod tests {
         );
 
         // ← moves to Discard; Enter dispatches THAT decision.
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::ArrowLeft);
+        app.world_mut().write_message(game_shell::NavAction {
+            verb: game_shell::SystemVerb::NavigateLeft,
+            source: game_shell::InputSource::Keyboard,
+            coarse: false,
+            repeated: false,
+        });
         app.update();
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .reset_all();
         assert_eq!(app.world().resource::<CloseDialogFocus>().0, 1);
 
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::Enter);
+        app.world_mut().write_message(game_shell::NavAction {
+            verb: game_shell::SystemVerb::Confirm,
+            source: game_shell::InputSource::Keyboard,
+            coarse: false,
+            repeated: false,
+        });
         app.update();
         let requests: Vec<_> = app
             .world()
