@@ -176,14 +176,30 @@ fn reset_home_state(mut state: ResMut<HomeState>) {
 }
 
 fn refresh_home_readiness(
-    readiness: Option<Res<dtx_input::InputReadiness>>,
+    cached_readiness: Option<Res<dtx_input::InputReadiness>>,
+    profiles: Option<Res<dtx_input::ActiveInputProfiles>>,
+    identity: Option<Res<dtx_input::ActiveInputIdentity>>,
     song_db: Option<Res<dtx_library::SongDb>>,
     mut panel: ResMut<HomeReadinessPanel>,
 ) {
     let fallback = dtx_input::InputReadiness::default();
+    let assessed = profiles
+        .as_deref()
+        .zip(identity.as_deref())
+        .map(|(profiles, identity)| {
+            dtx_input::assess_input_readiness(
+                &profiles.keyboard,
+                &profiles.midi,
+                identity.connected_midi_port.as_deref(),
+            )
+        });
+    let readiness = assessed
+        .as_ref()
+        .or(cached_readiness.as_deref())
+        .unwrap_or(&fallback);
     let config = dtx_config::load(&dtx_config::default_path());
     panel.0 = home_readiness_rows(
-        readiness.as_deref().unwrap_or(&fallback),
+        readiness,
         config.gameplay.input_offset_ms != 0,
         song_db.as_deref().is_some_and(|db| !db.is_empty()),
     );
@@ -804,6 +820,43 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn home_entry_prefers_fresh_committed_profiles_over_stale_cached_readiness() {
+        let mut midi = dtx_input::profiles::MidiProfile {
+            port: Some("TD-17".into()),
+            ..Default::default()
+        };
+        midi.map.clear();
+        midi.map.insert(dtx_core::EChannel::Snare, vec![38]);
+        midi.system.clear();
+        for (index, verb) in dtx_input::THRONE_VERBS.into_iter().enumerate() {
+            midi.bind_system_note(verb, 80 + index as u8);
+        }
+        let mut world = World::new();
+        world.insert_resource(dtx_input::InputReadiness {
+            keyboard_ready: true,
+            midi_gameplay: dtx_input::MidiGameplay::NoDevice,
+            throne: dtx_input::ThroneStatus::NoMidi,
+        });
+        world.insert_resource(dtx_input::ActiveInputProfiles {
+            keyboard: dtx_input::profiles::KeyboardProfile::default(),
+            midi,
+        });
+        world.insert_resource(dtx_input::ActiveInputIdentity {
+            connected_midi_port: Some("Roland TD-17 MIDI".into()),
+            ..Default::default()
+        });
+        world.init_resource::<HomeReadinessPanel>();
+
+        world
+            .run_system_once(refresh_home_readiness)
+            .expect("Home readiness refresh runs");
+
+        let panel = world.resource::<HomeReadinessPanel>();
+        assert_eq!(panel.0[1].status, "Ready");
+        assert!(panel.0[1].ready);
     }
 
     #[test]
