@@ -103,20 +103,18 @@ pub fn rows(db: Option<&SongDb>, state: &LibraryPageState) -> Vec<SettingsRow> {
 
     let mut scan = SettingsRow::status(RowId("library.status"), "Status");
     scan.value = status.summary.clone();
-    let mut details = vec![format!(
-        "{} discovered, {} parsed, {} skipped; {} directories; {}ms",
-        status.discovered,
-        status.parsed,
-        status.skipped,
-        status.directories,
-        status.elapsed.as_millis()
-    )];
-    details.extend(status.diagnostics.iter().map(|diagnostic| {
-        format!(
-            "{} — {:?} — {}",
-            diagnostic.location, diagnostic.kind, diagnostic.detail
-        )
-    }));
+    // The scan summary renders once as the row value; details carry only
+    // diagnostics, errors, and import notices.
+    let mut details = status
+        .diagnostics
+        .iter()
+        .map(|diagnostic| {
+            format!(
+                "{} — {:?} — {}",
+                diagnostic.location, diagnostic.kind, diagnostic.detail
+            )
+        })
+        .collect::<Vec<_>>();
     if let Some(error) = &state.last_error {
         details.push(error.clone());
     }
@@ -305,7 +303,11 @@ mod tests {
             ]
         );
         assert_eq!(rows[0].value, "/music");
-        assert!(rows[1].description.contains("2 discovered"));
+        assert_eq!(rows[1].value, "1 parsed, 1 skipped, 2 directories in 9ms");
+        assert!(
+            !rows[1].description.contains("parsed"),
+            "summary must not repeat in the details"
+        );
         assert!(rows[1]
             .description
             .contains("/music/no-line.dtx — Open — permission denied"));

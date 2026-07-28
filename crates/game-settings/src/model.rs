@@ -72,17 +72,21 @@ impl SettingsPage {
         }
     }
 
-    /// Present-tense copy for a category with no rows.
+    /// Present-tense copy for a category with no rows; each names a next step.
     pub const fn empty_message(self) -> &'static str {
         match self {
-            Self::Setup => "No setup status is available.",
-            Self::Controls => "No controls are available.",
-            Self::Kit => "No kit settings are available.",
-            Self::Audio => "No audio settings are available.",
-            Self::Gameplay => "No gameplay settings are available.",
-            Self::Visuals => "No visual settings are available.",
-            Self::Library => "No library settings are available.",
-            Self::Accessibility => "No accessibility settings are available.",
+            Self::Setup => "No setup status available — connect a keyboard or MIDI device to begin.",
+            Self::Controls => {
+                "No controls available — connect a keyboard or select a keyboard profile."
+            }
+            Self::Kit => "No kit settings available — connect a MIDI device or select a MIDI profile.",
+            Self::Audio => "No audio settings available — restore the default configuration.",
+            Self::Gameplay => "No gameplay settings available — restore the default configuration.",
+            Self::Visuals => "No visual settings available — restore the default configuration.",
+            Self::Library => "No library settings available — add a songs folder and rescan.",
+            Self::Accessibility => {
+                "No accessibility settings available — restore the default configuration."
+            }
         }
     }
 }
@@ -290,13 +294,14 @@ mod tests {
     fn empty_messages_describe_the_current_page_without_promises() {
         assert_eq!(
             SettingsPage::Controls.empty_message(),
-            "No controls are available."
+            "No controls available — connect a keyboard or select a keyboard profile."
         );
         for page in SettingsPage::ALL {
             let message = page.empty_message();
             assert!(!message.is_empty());
             assert!(!message.contains("coming"));
             assert!(!message.contains("soon"));
+            assert!(message.contains(" — "), "each empty state names a next step");
         }
     }
 

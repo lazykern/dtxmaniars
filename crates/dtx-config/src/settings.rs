@@ -272,7 +272,7 @@ pub static SETTING_DESCRIPTORS: [SettingDescriptor; 35] = [
     SettingDescriptor {
         id: SettingId::BgaImages,
         label: "BGA Images",
-        description: "Show chart-authored #BMP background images during gameplay.",
+        description: "Show background images defined by the chart (#BMP) during gameplay.",
         keywords: &["bga", "bmp", "background", "images"],
         group: SettingGroup::System,
         kind: toggle_kind(),
@@ -285,7 +285,7 @@ pub static SETTING_DESCRIPTORS: [SettingDescriptor; 35] = [
     SettingDescriptor {
         id: SettingId::ChartMovie,
         label: "Chart Movie",
-        description: "Play chart-authored #AVI movies behind lanes and HUD.",
+        description: "Play background movies defined by the chart (#AVI) behind lanes and HUD.",
         keywords: &["avi", "movie", "video", "background"],
         group: SettingGroup::System,
         kind: toggle_kind(),
@@ -298,7 +298,7 @@ pub static SETTING_DESCRIPTORS: [SettingDescriptor; 35] = [
     SettingDescriptor {
         id: SettingId::BgaOpacity,
         label: "BGA Opacity",
-        description: "Opacity of static #BMP image layers.",
+        description: "Opacity of the chart's background image layers (#BMP).",
         keywords: &["bga", "bmp", "alpha", "transparency"],
         group: SettingGroup::System,
         kind: slider_kind(0.0, 255.0, 1.0),
@@ -316,7 +316,7 @@ pub static SETTING_DESCRIPTORS: [SettingDescriptor; 35] = [
     SettingDescriptor {
         id: SettingId::MovieOpacity,
         label: "Movie Opacity",
-        description: "Opacity of #AVI movie playback.",
+        description: "Opacity of the chart's background movie playback (#AVI).",
         keywords: &["avi", "movie", "alpha", "transparency"],
         group: SettingGroup::System,
         kind: slider_kind(0.0, 255.0, 1.0),

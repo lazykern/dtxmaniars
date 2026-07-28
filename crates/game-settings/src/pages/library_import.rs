@@ -101,6 +101,22 @@ pub const fn accepts_import_input(app_state: AppState, page: SettingsPage) -> bo
     matches!(app_state, AppState::Settings) && matches!(page, SettingsPage::Library)
 }
 
+/// Archive drag-drops import from every screen; only active gameplay defers
+/// them (queued in [`DeferredDrops`], flushed after Performance exits).
+pub const fn accepts_dropped_archives(app_state: AppState) -> bool {
+    !matches!(app_state, AppState::Performance)
+}
+
+/// Archive drops received during gameplay, imported after leaving Performance.
+#[derive(Resource, Default)]
+struct DeferredDrops(Vec<PathBuf>);
+
+fn file_label(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
 fn supported_archive(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
@@ -124,31 +140,63 @@ fn start_import(tx: Sender<ImportResult>, request: ImportRequest) {
     });
 }
 
+/// Collect archive drag-drops from every screen. Unsupported files produce an
+/// error notice instead of silence; drops during gameplay are queued with a
+/// notice and imported once Performance exits. The reader is always drained
+/// fully — no early return leaves messages to replay next frame.
 fn dropped_files(
     app_state: Res<State<AppState>>,
-    settings: Res<SettingsState>,
     db: Option<Res<SongDb>>,
     mut events: MessageReader<FileDragAndDrop>,
+    mut deferred: ResMut<DeferredDrops>,
     mut requests: MessageWriter<ImportRequest>,
+    mut page: ResMut<super::library::LibraryPageState>,
 ) {
-    let paths = events
-        .read()
-        .filter_map(|event| match event {
-            FileDragAndDrop::DroppedFile { path_buf, .. } if supported_archive(path_buf) => {
-                Some(path_buf.clone())
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    if !accepts_import_input(*app_state.get(), settings.page) {
-        return;
+    let mut archives = Vec::new();
+    let mut notices = Vec::new();
+    for event in events.read() {
+        let FileDragAndDrop::DroppedFile { path_buf, .. } = event else {
+            continue;
+        };
+        if supported_archive(path_buf) {
+            archives.push(path_buf.clone());
+        } else {
+            notices.push(LibraryNotice::error(format!(
+                "Cannot import \"{}\": drop a .zip or .7z song archive",
+                file_label(path_buf)
+            )));
+        }
     }
-    let root = resolved_root(db.as_deref());
-    for archive in paths {
-        requests.write(ImportRequest {
-            archive,
-            root: root.clone(),
-        });
+    if accepts_dropped_archives(*app_state.get()) {
+        if !deferred.0.is_empty() {
+            let mut queued = std::mem::take(&mut deferred.0);
+            queued.append(&mut archives);
+            archives = queued;
+        }
+        if !archives.is_empty() {
+            let root = resolved_root(db.as_deref());
+            for archive in archives {
+                notices.push(LibraryNotice::success(format!(
+                    "Importing \"{}\"…",
+                    file_label(&archive)
+                )));
+                requests.write(ImportRequest {
+                    archive,
+                    root: root.clone(),
+                });
+            }
+        }
+    } else {
+        for archive in archives {
+            notices.push(LibraryNotice::warning(format!(
+                "\"{}\" queued; it will import when you leave gameplay",
+                file_label(&archive)
+            )));
+            deferred.0.push(archive);
+        }
+    }
+    if !notices.is_empty() {
+        append_notices(&mut page.notices, notices);
     }
 }
 
@@ -322,6 +370,7 @@ fn poll_imports(
 
 pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<ImportChannel>()
+        .init_resource::<DeferredDrops>()
         .add_message::<FileDragAndDrop>()
         .add_message::<ImportRequest>()
         .add_message::<OpenImportPicker>()
@@ -368,7 +417,7 @@ mod tests {
     }
 
     #[test]
-    fn input_is_library_only() {
+    fn picker_input_is_library_only() {
         assert!(accepts_import_input(
             AppState::Settings,
             SettingsPage::Library
@@ -381,6 +430,23 @@ mod tests {
             AppState::SongSelect,
             SettingsPage::Library
         ));
+    }
+
+    #[test]
+    fn drops_are_accepted_everywhere_except_active_gameplay() {
+        for app_state in [
+            AppState::Startup,
+            AppState::Title,
+            AppState::Settings,
+            AppState::SongSelect,
+            AppState::SongLoading,
+            AppState::StageClear,
+            AppState::StageFailed,
+            AppState::Result,
+        ] {
+            assert!(accepts_dropped_archives(app_state), "{app_state:?}");
+        }
+        assert!(!accepts_dropped_archives(AppState::Performance));
     }
 
     #[test]
@@ -522,18 +588,29 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(bevy::state::app::StatesPlugin)
             .insert_state(app_state)
-            .insert_resource(SettingsState {
-                page: SettingsPage::Library,
-                focus: crate::state::SettingsFocus::Tabs,
-            })
             .insert_resource(SongDb {
                 scan_root: Some(root.into()),
                 ..Default::default()
             })
+            .init_resource::<DeferredDrops>()
+            .init_resource::<super::super::library::LibraryPageState>()
             .add_message::<FileDragAndDrop>()
             .add_message::<ImportRequest>()
             .add_systems(Update, dropped_files);
         app
+    }
+
+    fn drained_requests(app: &mut App) -> Vec<ImportRequest> {
+        app.world_mut()
+            .resource_mut::<Messages<ImportRequest>>()
+            .drain()
+            .collect()
+    }
+
+    fn page_notices(app: &App) -> &Vec<LibraryNotice> {
+        &app.world()
+            .resource::<super::super::library::LibraryPageState>()
+            .notices
     }
 
     fn drop_archive(app: &mut App, path: &str) {
@@ -544,29 +621,62 @@ mod tests {
     }
 
     #[test]
-    fn non_settings_drop_is_drained_and_never_replays_in_library() {
+    fn title_drop_imports_immediately_with_a_start_notice() {
         let mut app = drop_app(AppState::Title, "/songs");
-        drop_archive(&mut app, "ignored.zip");
+        drop_archive(&mut app, "pack.zip");
 
         app.update();
+
         assert_eq!(
-            app.world_mut()
-                .resource_mut::<Messages<ImportRequest>>()
-                .drain()
-                .count(),
-            0
+            drained_requests(&mut app),
+            vec![ImportRequest {
+                archive: "pack.zip".into(),
+                root: "/songs".into(),
+            }]
         );
+        assert!(page_notices(&app)
+            .iter()
+            .any(|notice| notice.text.contains("Importing \"pack.zip\"")));
+    }
+
+    #[test]
+    fn unsupported_drop_is_rejected_with_a_notice_naming_the_file() {
+        let mut app = drop_app(AppState::SongSelect, "/songs");
+        drop_archive(&mut app, "/downloads/notes.txt");
+
+        app.update();
+
+        assert_eq!(drained_requests(&mut app), vec![]);
+        assert!(page_notices(&app).iter().any(|notice| {
+            notice.tone == LibraryNoticeTone::Error
+                && notice.text.contains("notes.txt")
+                && notice.text.contains(".zip")
+        }));
+    }
+
+    #[test]
+    fn performance_drop_is_queued_then_imported_after_leaving_gameplay() {
+        let mut app = drop_app(AppState::Performance, "/songs");
+        drop_archive(&mut app, "pack.zip");
+
+        app.update();
+        assert_eq!(drained_requests(&mut app), vec![]);
+        assert!(page_notices(&app)
+            .iter()
+            .any(|notice| notice.tone == LibraryNoticeTone::Warning
+                && notice.text.contains("pack.zip")
+                && notice.text.contains("queued")));
 
         app.world_mut()
             .resource_mut::<NextState<AppState>>()
-            .set(AppState::Settings);
+            .set(AppState::Result);
         app.update();
         assert_eq!(
-            app.world_mut()
-                .resource_mut::<Messages<ImportRequest>>()
-                .drain()
-                .count(),
-            0
+            drained_requests(&mut app),
+            vec![ImportRequest {
+                archive: "pack.zip".into(),
+                root: "/songs".into(),
+            }]
         );
     }
 

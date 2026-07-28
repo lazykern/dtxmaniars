@@ -139,8 +139,15 @@ pub fn rows(context: &PageContext<'_>) -> Vec<SettingsRow> {
     rows.push(action_row(
         RowId("kit.port"),
         "MIDI input port",
-        configured.unwrap_or("None").into(),
-        format!("Choose None or one of: {}", choices.join(", ")),
+        configured.map_or_else(|| "None".into(), display_port_name),
+        format!(
+            "Available: {}",
+            choices
+                .iter()
+                .map(|choice| display_port_name(choice))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         "kit.port",
         bindings.clone(),
     ));
@@ -259,6 +266,33 @@ fn guided_outcome(outcome: &dtx_input::readiness::GuidedHitOutcome) -> String {
             format!("owned by {}", format_owners(owners))
         }
         dtx_input::readiness::GuidedHitOutcome::Unbound => "unbound note".into(),
+    }
+}
+
+/// Human-readable MIDI port name for DISPLAY only — raw names stay the
+/// persisted/matched identity (`configured_port_matches` handles the ALSA
+/// address). Strips the trailing ALSA " client:port" numeric suffix and the
+/// leading "Client:" prefix: "Midi Through:Midi Through Port-0 14:0" →
+/// "Midi Through Port-0".
+// ponytail: colon-based heuristic; a port name legitimately containing ':'
+// loses its prefix. Move next to stable_port_name in dtx-input if more
+// surfaces need it.
+pub fn display_port_name(raw: &str) -> String {
+    let mut name = raw;
+    if let Some((stem, address)) = name.rsplit_once(' ') {
+        if let Some((client, port)) = address.split_once(':') {
+            if !client.is_empty()
+                && !port.is_empty()
+                && client.chars().all(|c| c.is_ascii_digit())
+                && port.chars().all(|c| c.is_ascii_digit())
+            {
+                name = stem;
+            }
+        }
+    }
+    match name.split_once(':') {
+        Some((_, port)) if !port.trim().is_empty() => port.trim().to_owned(),
+        _ => name.to_owned(),
     }
 }
 
@@ -602,6 +636,51 @@ mod tests {
         ));
         assert!(rows[0].description.contains("connected"));
     }
+    #[test]
+    fn display_port_name_strips_alsa_client_prefix_and_address() {
+        assert_eq!(
+            display_port_name("Midi Through:Midi Through Port-0 14:0"),
+            "Midi Through Port-0"
+        );
+        assert_eq!(
+            display_port_name("Roland TD-17:TD-17 MIDI 1 24:0"),
+            "TD-17 MIDI 1"
+        );
+        // Non-ALSA names pass through untouched.
+        assert_eq!(display_port_name("None"), "None");
+        assert_eq!(display_port_name("TD-17 MIDI"), "TD-17 MIDI");
+    }
+
+    #[test]
+    fn port_row_caption_shows_humanized_names_and_keeps_raw_ids() {
+        let (mut draft, access, readiness, identity, last) = fixture();
+        apply_midi_profile_action(&mut draft, MidiProfileAction::Duplicate).expect("editable");
+        let active = draft.midi_registry.draft.active.clone();
+        draft
+            .midi_registry
+            .draft
+            .profiles
+            .get_mut(&active)
+            .expect("profile")
+            .port = Some("Midi Through:Midi Through Port-0 14:0".into());
+        let ports = vec!["Midi Through:Midi Through Port-0 14:0".to_string()];
+        let context = PageContext::without_library(&draft, &access, &readiness, &identity, false, &last);
+        let context = PageContext { ports: &ports, ..context };
+        let rows = super::rows(&context);
+        let port_row = rows
+            .iter()
+            .find(|row| row.id == RowId("kit.port"))
+            .expect("port row");
+        assert_eq!(port_row.value, "Midi Through Port-0");
+        assert!(port_row.description.contains("Available: None, Midi Through Port-0"));
+        assert!(!port_row.description.contains("14:0"));
+        // Raw ids stay intact for matching/persistence.
+        assert_eq!(
+            port_choices(&ports, Some("Midi Through:Midi Through Port-0 14:0")),
+            vec!["None".to_string(), "Midi Through:Midi Through Port-0 14:0".to_string()]
+        );
+    }
+
     #[test]
     fn ports_are_sorted_deduplicated_and_retain_unavailable_configured() {
         assert_eq!(

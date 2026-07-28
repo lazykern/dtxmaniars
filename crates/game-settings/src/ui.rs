@@ -197,6 +197,11 @@ pub fn prompt_spec(focus: SettingsFocus) -> PromptSpec {
             PromptAction::new(
                 "Adjust",
                 [
+                    // NavigateLeft/Right also adjust while editing (see
+                    // `reduce_navigation`); listing them first keeps the chip
+                    // honest (←/→) when Decrease/Increase are unbound.
+                    PromptTrigger::Verb(SystemVerb::NavigateLeft),
+                    PromptTrigger::Verb(SystemVerb::NavigateRight),
                     PromptTrigger::Verb(SystemVerb::Decrease),
                     PromptTrigger::Verb(SystemVerb::Increase),
                 ],
@@ -338,6 +343,7 @@ pub(super) fn spawn_settings_shell(
                     page: state.page,
                     readiness: readiness.clone(),
                 },
+                ScrollPosition::default(),
                 Node {
                     width: Val::Percent(100.0),
                     flex_grow: 1.0,
@@ -554,6 +560,9 @@ fn spawn_page_rows(
                 Node {
                     width: Val::Percent(100.0),
                     min_height: Val::Px(56.0),
+                    // Never shrink below content height inside the scroll
+                    // viewport; shrinking makes row text spill onto neighbors.
+                    flex_shrink: 0.0,
                     flex_direction: FlexDirection::Column,
                     justify_content: JustifyContent::Center,
                     padding: UiRect::axes(Val::Px(14.0), Val::Px(8.0)),
@@ -1370,12 +1379,12 @@ fn sync_page_content(
     draft: Option<Res<crate::draft::SettingsDraft>>,
     access: Option<Res<crate::session::SettingsAccess>>,
     runtime: crate::pages::PageRuntimeSignals,
-    mut content: Query<(Entity, &mut SettingsPageContent)>,
+    mut content: Query<(Entity, &mut SettingsPageContent, &mut ScrollPosition)>,
     mut descriptions: Query<&mut Text, With<SettingsDescription>>,
 ) {
     let theme = theme.as_deref().copied().unwrap_or_default().0;
     let readiness = readiness.as_deref().cloned().unwrap_or_default();
-    for (entity, mut rendered) in &mut content {
+    for (entity, mut rendered, mut scroll) in &mut content {
         let draft_changed = draft.as_ref().is_some_and(|draft| draft.is_changed());
         let access_changed = access.as_ref().is_some_and(|access| access.is_changed());
         if rendered.page == state.page
@@ -1385,6 +1394,11 @@ fn sync_page_content(
             && !runtime.is_changed()
         {
             continue;
+        }
+        if rendered.page != state.page && scroll.0 != Vec2::ZERO {
+            // A new tab starts at the top; keeping the previous tab's offset
+            // opens mid-list with the first cards clipped above the viewport.
+            scroll.0 = Vec2::ZERO;
         }
         rendered.page = state.page;
         rendered.readiness = readiness.clone();
@@ -1511,6 +1525,79 @@ fn reveal_selected_tab(
     }
 }
 
+fn reveal_selected_row(
+    state: Res<SettingsState>,
+    mut last_followed: Local<Option<(SettingsPage, usize)>>,
+    mut viewports: Query<
+        (
+            &ComputedNode,
+            &bevy::ui::UiGlobalTransform,
+            &mut ScrollPosition,
+        ),
+        With<SettingsPageContent>,
+    >,
+    rows: Query<(
+        &SettingsRowButton,
+        &ComputedNode,
+        &bevy::ui::UiGlobalTransform,
+    )>,
+) {
+    let focused = match state.focus {
+        SettingsFocus::Rows { index } | SettingsFocus::Edit { index } => index,
+        SettingsFocus::Tabs => return,
+    };
+    // Scroll-follow only when the followed row changes; running every frame
+    // would snap the viewport back and fight mouse-wheel scrolling.
+    let key = (state.page, focused);
+    if *last_followed == Some(key) {
+        return;
+    }
+    let Some((_, row_node, row_transform)) = rows.iter().find(|(row, _, _)| row.0 == focused)
+    else {
+        return;
+    };
+    *last_followed = Some(key);
+    for (viewport_node, viewport_transform, mut scroll) in &mut viewports {
+        let viewport_inv = viewport_node.inverse_scale_factor();
+        let viewport_height = viewport_node.size().y * viewport_inv;
+        if viewport_height <= 0.0 {
+            continue;
+        }
+        let viewport_top = viewport_transform.translation.y * viewport_inv - viewport_height / 2.0;
+        let row_inv = row_node.inverse_scale_factor();
+        let row_height = row_node.size().y * row_inv;
+        let row_top = row_transform.translation.y * row_inv - row_height / 2.0;
+        let row_start = scroll.0.y + row_top - viewport_top;
+        let row_end = row_start + row_height;
+        let max_offset =
+            (viewport_node.content_size().y - viewport_node.size().y).max(0.0) * viewport_inv;
+        let next = reveal_offset(scroll.0.y, viewport_height, row_start, row_end, max_offset);
+        if scroll.0.y != next {
+            scroll.0.y = next;
+        }
+    }
+}
+
+/// Mouse-wheel scrolling for the rows viewport. Bevy clamps `ScrollPosition`
+/// to the content bounds during layout, so only the lower bound needs
+/// guarding here (same convention as game-results `scroll_result`).
+fn scroll_rows_wheel(
+    mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
+    mut viewports: Query<&mut ScrollPosition, With<SettingsPageContent>>,
+    mut mouse_intents: MessageWriter<MouseIntent>,
+) {
+    let delta: f32 = wheel.read().map(|event| event.y * 48.0).sum();
+    if delta == 0.0 {
+        return;
+    }
+    if !viewports.is_empty() {
+        mouse_intents.write(MouseIntent);
+    }
+    for mut scroll in &mut viewports {
+        scroll.0.y = (scroll.0.y - delta).max(0.0);
+    }
+}
+
 fn sync_dirty_bar(
     draft: Option<Res<crate::draft::SettingsDraft>>,
     status: Option<Res<crate::persistence::SettingsSaveStatus>>,
@@ -1532,6 +1619,8 @@ fn sync_dirty_bar(
 
 pub(super) fn plugin(app: &mut App) {
     app.add_message::<MouseIntent>()
+        // Idempotent with InputPlugin; keeps plugin-only test apps valid.
+        .add_message::<bevy::input::mouse::MouseWheel>()
         .add_systems(
             Update,
             (
@@ -1540,6 +1629,7 @@ pub(super) fn plugin(app: &mut App) {
                 kit_workflow_pointer,
                 binding_capture_pointer,
                 pointer_input,
+                scroll_rows_wheel,
             )
                 .before(NavRouterSet)
                 .run_if(in_state(game_shell::AppState::Settings)),
@@ -1575,7 +1665,7 @@ pub(super) fn plugin(app: &mut App) {
         )
         .add_systems(
             PostUpdate,
-            reveal_selected_tab
+            (reveal_selected_tab, reveal_selected_row)
                 .after(UiSystems::Layout)
                 .run_if(in_state(game_shell::AppState::Settings)),
         );
@@ -1632,6 +1722,36 @@ mod tests {
     }
 
     #[test]
+    fn tab_change_resets_rows_scroll_to_top() {
+        let mut app = App::new();
+        app.insert_resource(SettingsState::default())
+            .add_systems(Update, sync_page_content);
+        let viewport = app
+            .world_mut()
+            .spawn((
+                SettingsPageContent {
+                    page: SettingsState::default().page,
+                    readiness: dtx_input::InputReadiness::default(),
+                },
+                ScrollPosition(Vec2::new(0.0, 240.0)),
+            ))
+            .id();
+        // Same page: the offset survives repeated syncs.
+        app.update();
+        assert_eq!(
+            app.world().get::<ScrollPosition>(viewport).unwrap().0.y,
+            240.0
+        );
+        // Tab switch: the new page opens at the top.
+        app.world_mut().resource_mut::<SettingsState>().page = SettingsPage::Accessibility;
+        app.update();
+        assert_eq!(
+            app.world().get::<ScrollPosition>(viewport).unwrap().0,
+            Vec2::ZERO
+        );
+    }
+
+    #[test]
     fn prompts_match_each_semantic_focus_level() {
         let labels = |focus| {
             prompt_spec(focus)
@@ -1649,6 +1769,22 @@ mod tests {
             labels(SettingsFocus::Edit { index: 0 }),
             ["Adjust", "Keep", "Cancel"]
         );
+    }
+
+    #[test]
+    fn edit_adjust_prompt_never_renders_unbound_as_a_key_chip() {
+        let profiles = dtx_input::ActiveInputProfiles::default();
+        let items = render_prompt_items(
+            &prompt_spec(SettingsFocus::Edit { index: 0 }),
+            PromptDevice::Keyboard,
+            &profiles,
+        );
+        let adjust = items
+            .iter()
+            .find(|item| item.text == "Adjust")
+            .expect("Adjust prompt");
+        assert_ne!(adjust.binding, "Unbound");
+        assert!(adjust.binding.contains('←') && adjust.binding.contains('→'));
     }
 
     #[test]
