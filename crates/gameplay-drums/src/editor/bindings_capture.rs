@@ -782,7 +782,7 @@ fn highlight_selected_row(
         });
         if on && rows_focused {
             outline.width = Val::Px(2.0);
-            outline.color = super::panel::FOCUS_RING;
+            outline.color = super::panel::focus_ring();
         } else {
             outline.width = Val::Px(0.0);
             outline.color = Color::NONE;
@@ -821,7 +821,7 @@ fn highlight_selected_system_row(
         });
         if on && rows_focused {
             outline.width = Val::Px(2.0);
-            outline.color = super::panel::FOCUS_RING;
+            outline.color = super::panel::focus_ring();
         } else {
             outline.width = Val::Px(0.0);
             outline.color = Color::NONE;

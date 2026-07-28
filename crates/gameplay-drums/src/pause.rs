@@ -208,16 +208,16 @@ pub(crate) struct PauseMenuUi<'w, 's> {
         ),
         Without<PauseItemKind>,
     >,
-    menu_visibility: Query<
+    menu_node: Query<
         'w,
         's,
-        &'static mut Visibility,
+        &'static mut Node,
         (With<PauseMenuContent>, Without<QuickSettingsContent>),
     >,
-    quick_visibility: Query<
+    quick_node: Query<
         'w,
         's,
-        &'static mut Visibility,
+        &'static mut Node,
         (With<QuickSettingsContent>, Without<PauseMenuContent>),
     >,
 }
@@ -670,7 +670,12 @@ fn spawn_overlay(
                 row_gap: Val::Px(16.0),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.72)),
+            // Opaque scrim: the gameplay HUD (combo etc.) must not read
+            // through the pause menu. Alpha blending happens in linear space,
+            // so even 0.93 alpha leaves white HUD text at ~29% perceived
+            // brightness; the ready modal (song_ready.rs) takes over with an
+            // opaque stage_bg for the same reason.
+            BackgroundColor(theme.stage_bg),
             GlobalZIndex(crate::ui_z::PAUSE),
         ))
         .with_children(|root| {
@@ -724,8 +729,10 @@ fn spawn_overlay(
             });
             root.spawn((
                 QuickSettingsContent,
-                Visibility::Hidden,
                 Node {
+                    // Display (not Visibility): a hidden column must release
+                    // its layout space so the visible one stays centered.
+                    display: Display::None,
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Center,
                     row_gap: Val::Px(16.0),
@@ -734,36 +741,58 @@ fn spawn_overlay(
             ))
             .with_children(|quick| {
                 for (index, setting) in QUICK_SETTINGS.iter().enumerate() {
-                    let mut row = quick.spawn((
-                        *setting,
-                        Button,
-                        dtx_ui::ActionButton::new(
-                            dtx_ui::DialogAction::Custom(index as u16),
-                            dtx_ui::InteractionTone::Focus,
-                        ),
-                        Text::new(""),
-                        Theme::hud_font(),
-                        dtx_ui::SemanticText(dtx_ui::TypographyRole::Hud),
-                        TextColor(theme.text_secondary),
-                    ));
-                    if *setting != QuickSettingKind::Back {
-                        row.with_children(|row| {
-                            for (label, direction) in [("−", -1), ("+", 1)] {
-                                row.spawn((
-                                    QuickAdjustButton {
-                                        setting: *setting,
-                                        direction,
-                                    },
-                                    Button,
-                                    Text::new(label),
-                                    Theme::hud_font(),
-                                    dtx_ui::SemanticText(dtx_ui::TypographyRole::Hud),
-                                    TextColor(theme.text_primary),
-                                ));
+                    // The row is a flex container; its label/value text and the
+                    // −/+ buttons are siblings, never children of a Text leaf
+                    // (a Text node's size ignores children — they overlap).
+                    quick
+                        .spawn((
+                            *setting,
+                            Button,
+                            dtx_ui::ActionButton::new(
+                                dtx_ui::DialogAction::Custom(index as u16),
+                                dtx_ui::InteractionTone::Focus,
+                            ),
+                            Node {
+                                flex_direction: FlexDirection::Row,
+                                align_items: AlignItems::Center,
+                                column_gap: Val::Px(16.0),
+                                ..default()
+                            },
+                        ))
+                        .with_children(|row| {
+                            row.spawn((
+                                *setting,
+                                Text::new(""),
+                                Theme::hud_font(),
+                                dtx_ui::SemanticText(dtx_ui::TypographyRole::Hud),
+                                TextColor(theme.text_secondary),
+                            ));
+                            if *setting != QuickSettingKind::Back {
+                                for (label, direction) in [("−", -1), ("+", 1)] {
+                                    row.spawn((
+                                        QuickAdjustButton {
+                                            setting: *setting,
+                                            direction,
+                                        },
+                                        Button,
+                                        Text::new(label),
+                                        Theme::hud_font(),
+                                        dtx_ui::SemanticText(dtx_ui::TypographyRole::Hud),
+                                        TextColor(theme.text_primary),
+                                    ));
+                                }
                             }
                         });
-                    }
                 }
+                // Unlike other settings surfaces there is no draft/Apply here:
+                // adjustments write the shared config immediately (debounced
+                // persist in perf_hotkeys). Disclose that.
+                quick.spawn((
+                    Text::new("Changes apply and save immediately"),
+                    Theme::font(14.0),
+                    dtx_ui::SemanticText(dtx_ui::TypographyRole::Hint),
+                    TextColor(theme.text_secondary),
+                ));
             });
             root.spawn((
                 PausePromptBar,
@@ -1073,50 +1102,70 @@ pub(crate) fn pause_menu_input(
     }
 
     let quick_open = *state.view == PauseView::QuickSettings;
-    if let Ok(mut visibility) = ui.menu_visibility.single_mut() {
-        *visibility = if quick_open {
-            Visibility::Hidden
+    if let Ok(mut node) = ui.menu_node.single_mut() {
+        let display = if quick_open {
+            Display::None
         } else {
-            Visibility::Inherited
+            Display::Flex
         };
+        if node.display != display {
+            node.display = display;
+        }
     }
-    if let Ok(mut visibility) = ui.quick_visibility.single_mut() {
-        *visibility = if quick_open {
-            Visibility::Inherited
+    if let Ok(mut node) = ui.quick_node.single_mut() {
+        let display = if quick_open {
+            Display::Flex
         } else {
-            Visibility::Hidden
+            Display::None
         };
+        if node.display != display {
+            node.display = display;
+        }
     }
 
+    // Equality guards: an unconditional per-frame Text/TextColor write mints a
+    // fresh glyph atlas every frame (see dtx_ui::typography guard convention).
     let theme = Theme::default();
     let selected_menu = items[state.selection.0 % items.len()];
     for (item, mut text, mut color) in &mut ui.menu_rows {
         let selected = *item == selected_menu;
-        text.0 = if selected {
+        let next = if selected {
             format!("{} {}", dtx_ui::StateMarker::Focus.label(), item.label())
         } else {
             format!("  {}", item.label())
         };
-        color.0 = if selected {
+        if text.0 != next {
+            text.0 = next;
+        }
+        let next_color = if selected {
             theme.accent
         } else {
             theme.text_secondary
         };
+        if color.0 != next_color {
+            color.0 = next_color;
+        }
     }
     let selected_quick = QUICK_SETTINGS[state.quick_selection.0 % QUICK_SETTINGS.len()];
     for (setting, mut text, mut color) in &mut ui.quick_rows {
         let selected = *setting == selected_quick;
         let value = quick_runtime.value(*setting);
-        text.0 = if selected {
+        let next = if selected {
             format!("{} {value}", dtx_ui::StateMarker::Focus.label())
         } else {
             format!("  {value}")
         };
-        color.0 = if selected {
+        if text.0 != next {
+            text.0 = next;
+        }
+        let next_color = if selected {
             theme.accent
         } else {
             theme.text_secondary
         };
+        if color.0 != next_color {
+            color.0 = next_color;
+        }
     }
 }
 
@@ -1212,6 +1261,28 @@ mod tests {
                 NextState::Unchanged
             ));
         }
+    }
+
+    #[test]
+    fn quick_settings_disclose_immediate_persistence() {
+        let mut world = World::new();
+        world.init_resource::<PauseSelection>();
+        world.init_resource::<QuickSettingsSelection>();
+        world.init_resource::<PauseView>();
+        world
+            .run_system_once(spawn_overlay)
+            .expect("pause overlay spawns");
+        let texts: Vec<String> = world
+            .query::<&Text>()
+            .iter(&world)
+            .map(|text| text.0.clone())
+            .collect();
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.contains("apply and save immediately")),
+            "quick settings must disclose immediate apply+persist, got {texts:?}"
+        );
     }
 
     #[test]

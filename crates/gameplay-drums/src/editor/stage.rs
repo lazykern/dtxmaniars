@@ -22,17 +22,28 @@ fn shrinks_stage(tab: CustomizeTab) -> bool {
 
 /// Preset stage rect per tab (osu SetCustomRect target; `stage_xform` derives the
 /// actual scale/offset). Two modes, matching the prototype:
-///   - SETTINGS tabs + Bindings/Lanes: NO shrink. Rect = full window shifted
-///     right by half the left chrome, so the full-size playfield centers in the
-///     visible gap (`stage_xform` → scale 1, translate ≈ (chrome/2, 0)).
+///   - SETTINGS tabs + Bindings/Lanes: near-full-size. Rect = full window
+///     shifted right by half the left chrome, minus the footer strip, so the
+///     playfield centers in the visible gap without running under the footer.
 ///   - Widgets: the whole screen shrinks into the gap between the left chrome
 ///     and the right inspector, centered. The inspector only reserves space
 ///     when a widget is selected.
-pub fn preset_rect(tab: CustomizeTab, window: Vec2, has_inspector: bool) -> StageRect {
+pub fn preset_rect(
+    tab: CustomizeTab,
+    window: Vec2,
+    has_inspector: bool,
+    footer_h: f32,
+) -> StageRect {
+    // `FOOTER_HEIGHT` is only the footer's min height: the desc column can
+    // wrap and grow it, so callers pass the measured height (floored here).
+    let footer_h = footer_h.max(super::chrome::FOOTER_HEIGHT);
     if !shrinks_stage(tab) {
+        // Reserve the footer strip: without it the near-full-size preview
+        // (e.g. the Lanes pads at the playfield bottom) extends under the
+        // footer chrome.
         return StageRect {
             origin: Vec2::new(LEFT_CHROME / 2.0, 0.0),
-            size: window,
+            size: Vec2::new(window.x, (window.y - footer_h).max(1.0)),
         };
     }
     let right = if has_inspector {
@@ -44,7 +55,7 @@ pub fn preset_rect(tab: CustomizeTab, window: Vec2, has_inspector: bool) -> Stag
         origin: Vec2::new(LEFT_CHROME + GAP, TOP_MARGIN),
         size: Vec2::new(
             (window.x - LEFT_CHROME - 2.0 * GAP - right).max(1.0),
-            (window.y - 2.0 * TOP_MARGIN).max(1.0),
+            (window.y - TOP_MARGIN - footer_h).max(1.0),
         ),
     }
 }
@@ -190,12 +201,17 @@ fn sync_stage_outline(
 fn peek_stage(
     state: Res<super::PreviewState>,
     windows: Query<&Window, With<PrimaryWindow>>,
+    footer: Query<&ComputedNode, With<super::footer::FooterRoot>>,
     mut target: ResMut<StageTarget>,
     mut chrome: Query<&mut Visibility, With<super::picking::EditorChrome>>,
 ) {
     let Ok(win) = windows.single() else {
         return;
     };
+    let footer_h = footer
+        .single()
+        .map(|n| n.size().y * n.inverse_scale_factor())
+        .unwrap_or(super::chrome::FOOTER_HEIGHT);
     let peeking = state.peeking;
     let want = if peeking {
         StageRect::full(Vec2::new(win.width(), win.height()))
@@ -204,6 +220,7 @@ fn peek_stage(
             state.tab,
             Vec2::new(win.width(), win.height()),
             state.has_inspector,
+            footer_h,
         )
     };
     if target.0 != want {
@@ -230,35 +247,35 @@ mod tests {
     fn settings_tab_shifts_full_screen_into_gap() {
         // Settings: no shrink — full window shifted right by half the chrome.
         let win = Vec2::new(1600.0, 900.0);
-        let r = preset_rect(CustomizeTab::Gameplay, win, false);
+        let r = preset_rect(CustomizeTab::Gameplay, win, false, 48.0);
         assert_eq!(r.origin, Vec2::new(240.0, 0.0));
-        assert_eq!(r.size, win);
+        assert_eq!(r.size, Vec2::new(1600.0, 900.0 - 48.0));
     }
 
     #[test]
     fn bindings_and_lanes_preview_like_settings() {
         let win = Vec2::new(1600.0, 900.0);
         for tab in [CustomizeTab::Controls, CustomizeTab::Lanes] {
-            let r = preset_rect(tab, win, false);
+            let r = preset_rect(tab, win, false, 48.0);
             assert_eq!(r.origin, Vec2::new(240.0, 0.0));
-            assert_eq!(r.size, win);
+            assert_eq!(r.size, Vec2::new(1600.0, 900.0 - 48.0));
         }
     }
 
     #[test]
     fn kit_tab_fits_between_chrome_no_inspector() {
-        let r = preset_rect(CustomizeTab::Widgets, Vec2::new(1600.0, 900.0), false);
+        let r = preset_rect(CustomizeTab::Widgets, Vec2::new(1600.0, 900.0), false, 48.0);
         assert_eq!(r.origin, Vec2::new(480.0 + 16.0, 24.0));
-        assert_eq!(r.size, Vec2::new(1600.0 - 480.0 - 32.0, 900.0 - 48.0));
+        assert_eq!(r.size, Vec2::new(1600.0 - 480.0 - 32.0, 900.0 - 24.0 - 48.0));
     }
 
     #[test]
     fn kit_tab_reserves_inspector_when_selected() {
-        let r = preset_rect(CustomizeTab::Widgets, Vec2::new(1600.0, 900.0), true);
+        let r = preset_rect(CustomizeTab::Widgets, Vec2::new(1600.0, 900.0), true, 48.0);
         assert_eq!(r.origin, Vec2::new(480.0 + 16.0, 24.0));
         assert_eq!(
             r.size,
-            Vec2::new(1600.0 - 480.0 - 32.0 - (240.0 + 16.0), 900.0 - 48.0)
+            Vec2::new(1600.0 - 480.0 - 32.0 - (240.0 + 16.0), 900.0 - 24.0 - 48.0)
         );
     }
 }

@@ -397,6 +397,7 @@ fn apply_gauge_layout(
 fn sync_stage_gauge(
     gauge: Res<crate::gauge::StageGauge>,
     time: Res<Time>,
+    policy: Res<dtx_ui::AccessibilityPolicy>,
     mut bars: Query<&mut gauge_bar::GaugeBarWidget>,
     mut fills: Query<(&mut Node, &mut BackgroundColor), With<gauge_bar::GaugeFill>>,
 ) {
@@ -405,10 +406,18 @@ fn sync_stage_gauge(
         return;
     };
     bar.set_pct(gauge.pct());
-    bar.tick(time.delta_secs() * 1000.0);
+    // Fill level is functional; only the easing is decorative (snaps under
+    // reduce-motion).
+    bar.tick_with_motion(time.delta_secs() * 1000.0, policy.motion_decision());
+    let width = Val::Px(bar.fill_width());
+    let fill_color = crate::gauge::gauge_fill_color(gauge.value, gauge.failed);
     for (mut node, mut color) in &mut fills {
-        node.width = Val::Px(bar.fill_width());
-        color.0 = crate::gauge::gauge_fill_color(gauge.value, gauge.failed);
+        if node.width != width {
+            node.width = width;
+        }
+        if color.0 != fill_color {
+            color.0 = fill_color;
+        }
     }
 }
 
@@ -511,9 +520,19 @@ fn sync_hud_judgment(
     }
     let delta = time.delta_secs() * 1000.0;
     for (mut popup, _, mut color, mut vis, mut transform) in &mut q {
+        // Idle popups must not dirty TextColor/UiTransform every frame.
+        if !popup.is_active() {
+            if *vis != Visibility::Hidden {
+                *vis = Visibility::Hidden;
+            }
+            continue;
+        }
         let (alpha, scale) = popup.tick_with_flash(delta, policy.flash_decision());
         color.0 = color.0.with_alpha(alpha);
-        transform.scale = Vec2::splat(scale);
+        let scale = Vec2::splat(scale);
+        if transform.scale != scale {
+            transform.scale = scale;
+        }
         if !popup.is_active() && alpha <= 0.01 {
             *vis = Visibility::Hidden;
         }
@@ -637,7 +656,8 @@ fn sync_playfield_speed(
         return;
     }
     let mult = scroll.pixels_per_ms / ScrollSettings::NX_BASE_PIXELS_PER_MS;
-    let text = format!("SPEED {mult:.1}");
+    // "SCROLL" (Settings: Scroll Speed) — plain "SPEED" read as Play Speed.
+    let text = format!("SCROLL {mult:.1}x");
     for mut t in &mut q {
         set_text_if_changed(&mut t, &mut cache.perf_info_text, text.clone());
     }
@@ -646,6 +666,7 @@ fn sync_playfield_speed(
 fn sync_perf_combo(
     combo: Res<Combo>,
     time: Res<Time>,
+    policy: Res<dtx_ui::AccessibilityPolicy>,
     mut q: Query<
         (&mut ComboDisplay, &mut Text, &mut UiTransform),
         With<perf_combo::PerfComboNumber>,
@@ -655,8 +676,17 @@ fn sync_perf_combo(
     for (mut display, mut text, mut transform) in &mut q {
         display.set_combo(combo.current);
         display.tick(delta);
-        transform.scale = Vec2::splat(display.scale());
-        *text = Text::new(format!("{}", display.last_combo));
+        // Bounce is decorative; the count itself always updates.
+        let scale = Vec2::splat(display.scale_with(policy.motion_decision()));
+        if transform.scale != scale {
+            transform.scale = scale;
+        }
+        // Equality guard: unconditional Text writes re-shape every frame and
+        // leak glyph atlases (see dtx-ui typography.rs).
+        let next = format!("{}", display.last_combo);
+        if text.0 != next {
+            *text = Text::new(next);
+        }
     }
 }
 

@@ -59,10 +59,17 @@ const ROW_VALUE_FONT: f32 = 15.0;
 const STEP_PAD_H: f32 = 11.0;
 const STEP_PAD_V: f32 = 4.0;
 
-/// Ring around the row holding nav focus.
-pub const FOCUS_RING: Color = Color::srgb(0.89, 0.20, 0.20);
-/// Ring around the row being adjusted (pad adjust mode).
-pub const ADJUST_RING: Color = Color::srgb(0.16, 0.62, 0.36);
+/// Ring around the row holding nav focus — the design system's amber focus
+/// convention (`Theme::select_yellow`). The theme is hardcoded (ADR-0014 v1),
+/// so reading it off `Theme::default()` is the token, without threading
+/// `ThemeResource` through every ring painter.
+pub fn focus_ring() -> Color {
+    dtx_ui::theme::Theme::default().select_yellow
+}
+/// Ring around the row being adjusted (pad adjust mode): `Theme::clear_green`.
+pub fn adjust_ring() -> Color {
+    dtx_ui::theme::Theme::default().clear_green
+}
 
 /// Tags a settings row control with its index into the active tab's item list.
 #[derive(Component, Clone, Copy)]
@@ -145,13 +152,53 @@ pub fn plugin(app: &mut App) {
                 handle_reset_tab,
                 refresh_settings_values,
                 update_hovered_desc,
-                update_editor_legend.after(rebuild_left_content),
             )
                 .run_if(super::editor_open),
+            mark_chrome_text_accessible,
         )
             .run_if(in_state(game_shell::AppState::Performance)),
     )
     .add_systems(OnExit(game_shell::AppState::Performance), despawn_panel);
+}
+
+/// Editor chrome text must respond to the accessibility Text Scale. The chrome
+/// is a dense instrument layout with deliberate small sizes, so unmarked text
+/// under any editor layer (`GlobalZIndex >= EDITOR_CHROME`, which covers the
+/// tab bar, panels, footer and modals) scales proportionally via
+/// `AccessibleText` instead of snapping to semantic role bases. Stage-space
+/// labels (bind overlay etc.) sit below the chrome band and mirror gameplay
+/// geometry, so they stay exempt.
+fn mark_chrome_text_accessible(
+    mut commands: Commands,
+    texts: Query<
+        Entity,
+        (
+            Added<Text>,
+            Without<dtx_ui::AccessibleText>,
+            Without<dtx_ui::SemanticText>,
+        ),
+    >,
+    parents: Query<&ChildOf>,
+    layers: Query<&GlobalZIndex>,
+) {
+    for entity in &texts {
+        let mut current = entity;
+        loop {
+            if layers
+                .get(current)
+                .is_ok_and(|z| z.0 >= crate::ui_z::EDITOR_CHROME)
+            {
+                // try_insert: chrome rebuilds can despawn a freshly spawned
+                // text before this command applies.
+                commands.entity(entity).try_insert(dtx_ui::AccessibleText);
+                break;
+            }
+            match parents.get(current) {
+                Ok(parent) => current = parent.parent(),
+                Err(_) => break,
+            }
+        }
+    }
 }
 
 fn profile_popup_changed(popup: Res<super::profile_bar_ui::ProfileBarPopup>) -> bool {
@@ -288,7 +335,7 @@ fn rebuild_left_content(
                 row_gap: Val::Px(6.0),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.05, 0.05, 0.07, 0.92)),
+            BackgroundColor(t.stage_panel_bg),
             GlobalZIndex(crate::ui_z::EDITOR_CHROME),
         ))
         .id();
@@ -311,7 +358,7 @@ fn rebuild_left_content(
                 Text::new("keyboard/mouse required — pads: SD to go back"),
                 dtx_ui::theme::Theme::font(10.0),
                 dtx_ui::SemanticText(dtx_ui::TypographyRole::Hint),
-                TextColor(Color::srgba(1.0, 0.8, 0.3, 0.9)),
+                TextColor(t.select_yellow),
                 Node {
                     margin: UiRect::bottom(Val::Px(6.0)),
                     ..default()
@@ -382,7 +429,7 @@ fn spawn_widget_list(
         if selection.0 == Some(kind) {
             p.commands_mut()
                 .entity(e)
-                .insert(BackgroundColor(Color::srgb(0.22, 0.3, 0.42)));
+                .insert(BackgroundColor(super::chrome::ROW_SELECTED_BG));
         }
     }
 }
@@ -431,7 +478,7 @@ fn rebuild_right_inspector(
                 row_gap: Val::Px(6.0),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.05, 0.05, 0.07, 0.92)),
+            BackgroundColor(t.stage_panel_bg),
             GlobalZIndex(crate::ui_z::EDITOR_CHROME),
         ))
         .id();
@@ -478,7 +525,7 @@ fn rebuild_right_inspector(
                             BackgroundColor(if selected {
                                 t.accent
                             } else {
-                                Color::srgb(0.14, 0.14, 0.18)
+                                super::chrome::CHIP_BG
                             }),
                         ));
                     }
@@ -500,7 +547,7 @@ fn rebuild_right_inspector(
                     BackgroundColor(if inst.anchor_auto {
                         t.accent
                     } else {
-                        Color::srgb(0.14, 0.14, 0.18)
+                        super::chrome::CHIP_BG
                     }),
                     children![(
                         Text::new("auto"),
@@ -585,7 +632,7 @@ fn rebuild_right_inspector(
                 margin: UiRect::top(Val::Px(8.0)),
                 ..default()
             },
-            BackgroundColor(Color::srgb(0.14, 0.14, 0.18)),
+            BackgroundColor(super::chrome::CHIP_BG),
             children![(
                 Text::new("Reset Widget"),
                 dtx_ui::theme::Theme::font(12.0),
@@ -729,7 +776,7 @@ fn spawn_settings_block(
                                 padding: UiRect::axes(Val::Px(STEP_PAD_H), Val::Px(STEP_PAD_V)),
                                 ..default()
                             },
-                            BackgroundColor(Color::srgb(0.14, 0.14, 0.18)),
+                            BackgroundColor(super::chrome::CHIP_BG),
                             children![(
                                 StepperGlyph { row: i, dir: -1 },
                                 Text::new("<"),
@@ -760,7 +807,7 @@ fn spawn_settings_block(
                                 padding: UiRect::axes(Val::Px(STEP_PAD_H), Val::Px(STEP_PAD_V)),
                                 ..default()
                             },
-                            BackgroundColor(Color::srgb(0.14, 0.14, 0.18)),
+                            BackgroundColor(super::chrome::CHIP_BG),
                             children![(
                                 StepperGlyph { row: i, dir: 1 },
                                 Text::new(">"),
@@ -772,77 +819,6 @@ fn spawn_settings_block(
                 });
             });
         }
-    });
-}
-
-/// Legend verbs for the current pad nav level.
-fn legend_items(level: &super::keyboard_nav::NavLevel) -> &'static [(&'static str, &'static str)] {
-    use super::keyboard_nav::NavLevel;
-    match level {
-        NavLevel::Rail => &[
-            ("HH", "prev tab"),
-            ("CY", "next tab"),
-            ("BD", "enter"),
-            ("SD", "close"),
-        ],
-        NavLevel::Rows => &[
-            ("HH", "up"),
-            ("CY", "down"),
-            ("BD", "adjust"),
-            ("SD", "tabs"),
-        ],
-        NavLevel::Adjust { .. } => &[
-            ("HH", "−"),
-            ("CY", "+"),
-            ("BD", "confirm"),
-            ("SD", "cancel"),
-        ],
-    }
-}
-
-/// Discriminant of the nav level, for change detection without cloning `saved`.
-fn level_key(level: &super::keyboard_nav::NavLevel) -> u8 {
-    use super::keyboard_nav::NavLevel;
-    match level {
-        NavLevel::Rail => 0,
-        NavLevel::Rows => 1,
-        NavLevel::Adjust { .. } => 2,
-    }
-}
-
-/// Rebuild the legend bar at the panel bottom whenever the nav level, tab, or
-/// MIDI presence changes — or whenever a panel rebuild despawned it. Hidden
-/// entirely when no MIDI device is connected.
-fn update_editor_legend(
-    mut commands: Commands,
-    midi: Option<Res<game_shell::MidiConnected>>,
-    level: Res<super::keyboard_nav::NavLevel>,
-    active: Res<super::tabs::ActiveTab>,
-    theme: Res<dtx_ui::ThemeResource>,
-    roots: Query<Entity, With<LeftContentRoot>>,
-    legends: Query<Entity, With<dtx_ui::widget::nav_legend::NavLegend>>,
-    mut last_sig: Local<Option<(u8, bool, game_shell::CustomizeTab)>>,
-) {
-    let connected = midi.is_some_and(|m| m.0);
-    let sig = (level_key(&level), connected, active.0);
-    let missing = connected && legends.is_empty();
-    if last_sig.as_ref() == Some(&sig) && !missing {
-        return;
-    }
-    *last_sig = Some(sig);
-    for e in &legends {
-        commands.entity(e).despawn();
-    }
-    if !connected {
-        return;
-    }
-    let Ok(root) = roots.single() else {
-        return;
-    };
-    let t = theme.0;
-    let items = legend_items(&level);
-    commands.entity(root).with_children(|p| {
-        dtx_ui::widget::nav_legend::spawn_legacy_nav_legend(p, &t, items);
     });
 }
 
@@ -1035,11 +1011,11 @@ fn apply_anchor_cells(
         bg.0 = if cell.0 == new_anchor {
             theme.0.accent
         } else {
-            Color::srgb(0.14, 0.14, 0.18)
+            super::chrome::CHIP_BG
         };
     }
     for mut bg in &mut auto_bg {
-        bg.0 = Color::srgb(0.14, 0.14, 0.18);
+        bg.0 = super::chrome::CHIP_BG;
     }
 }
 
@@ -1067,7 +1043,7 @@ fn handle_anchor_auto_cell(
             bg.0 = if inst.anchor_auto {
                 theme.0.accent
             } else {
-                Color::srgb(0.14, 0.14, 0.18)
+                super::chrome::CHIP_BG
             };
         }
     }

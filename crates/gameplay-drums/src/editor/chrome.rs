@@ -12,6 +12,9 @@ pub const TAB_BAR_HEIGHT: f32 = 64.0;
 pub const LEFT_PANEL_WIDTH: f32 = 480.0;
 /// Right inspector panel width, docked at the window's right edge.
 pub const INSPECTOR_WIDTH: f32 = 240.0;
+/// Footer chrome height reserved at the window's bottom edge; `preset_rect`
+/// keeps the stage preview above it so the footer never overlaps the preview.
+pub const FOOTER_HEIGHT: f32 = 48.0;
 
 // Quiet-instrument palette (spec 2026-07-11-controls-lanes-redesign).
 pub const PANEL_BG: Color = Color::srgb(0.070, 0.078, 0.102); // #12141a

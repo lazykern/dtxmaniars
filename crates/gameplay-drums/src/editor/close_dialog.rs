@@ -297,7 +297,7 @@ fn update_close_dialog_focus_ring(
     for (index, mut outline) in &mut buttons {
         if index.0 == focus.0 {
             outline.width = Val::Px(2.0);
-            outline.color = super::panel::FOCUS_RING;
+            outline.color = super::panel::focus_ring();
         } else {
             outline.width = Val::Px(0.0);
             outline.color = Color::NONE;

@@ -387,7 +387,7 @@ pub fn spawn_lane_block(
                     },
                     Val::Px(1.0),
                     if lane_row_ring(focus, is_selected) {
-                        super::panel::FOCUS_RING
+                        super::panel::focus_ring()
                     } else {
                         Color::NONE
                     },
@@ -443,7 +443,7 @@ fn spawn_lane_detail_card(
         p.commands_mut().entity(body).insert(Outline::new(
             Val::Px(2.0),
             Val::Px(2.0),
-            super::panel::FOCUS_RING,
+            super::panel::focus_ring(),
         ));
     }
     let width_color = if lane_detail_ring(focus) {

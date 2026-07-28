@@ -90,6 +90,7 @@ pub(super) fn plugin(app: &mut App) {
                 settings_nav_consumer,
                 update_focus_rings,
                 update_tab_bar_focus,
+                update_widget_list_focus,
                 update_stepper_glyphs,
             )
                 .chain()
@@ -113,8 +114,8 @@ pub(super) fn plugin(app: &mut App) {
         );
 }
 
-/// Red ring on the focused row; green while that row is in adjust mode. No row
-/// ring while focus sits on the tab bar (the bar button carries it instead).
+/// Amber ring on the focused row; green while that row is in adjust mode. No
+/// row ring while focus sits on the tab bar (the bar button carries it instead).
 fn update_focus_rings(
     focused: Res<FocusedRow>,
     level: Res<NavLevel>,
@@ -125,8 +126,8 @@ fn update_focus_rings(
         if row.0 == focused.0 && !at_rail {
             outline.width = Val::Px(3.0);
             outline.color = match *level {
-                NavLevel::Adjust { .. } => super::panel::ADJUST_RING,
-                _ => super::panel::FOCUS_RING,
+                NavLevel::Adjust { .. } => super::panel::adjust_ring(),
+                _ => super::panel::focus_ring(),
             };
         } else {
             outline.width = Val::Px(0.0);
@@ -135,7 +136,7 @@ fn update_focus_rings(
     }
 }
 
-/// Red ring on the active tab-bar button while nav focus is on the bar.
+/// Amber ring on the active tab-bar button while nav focus is on the bar.
 fn update_tab_bar_focus(
     active: Res<super::tabs::ActiveTab>,
     level: Res<NavLevel>,
@@ -145,7 +146,29 @@ fn update_tab_bar_focus(
     for (tab, mut outline) in &mut tabs {
         if at_rail && tab.0 == active.0 {
             outline.width = Val::Px(2.0);
-            outline.color = super::panel::FOCUS_RING;
+            outline.color = super::panel::focus_ring();
+        } else {
+            outline.width = Val::Px(0.0);
+            outline.color = Color::NONE;
+        }
+    }
+}
+
+/// Amber ring on the selected Widgets-list row while keyboard focus sits in
+/// the list (below the tab bar) — the widget-list mirror of
+/// `update_focus_rings`, so the focused row is visible without hover.
+fn update_widget_list_focus(
+    active: Res<super::tabs::ActiveTab>,
+    level: Res<NavLevel>,
+    selection: Res<super::drag::Selection>,
+    mut buttons: Query<(&super::ui::EditorButton, &mut Outline)>,
+) {
+    let in_list = active.0 == CustomizeTab::Widgets && !matches!(*level, NavLevel::Rail);
+    for (button, mut outline) in &mut buttons {
+        let super::ui::EditorButton::Select(kind) = *button;
+        if in_list && selection.0 == Some(kind) {
+            outline.width = Val::Px(2.0);
+            outline.color = super::panel::focus_ring();
         } else {
             outline.width = Val::Px(0.0);
             outline.color = Color::NONE;
@@ -178,7 +201,7 @@ pub(super) fn settings_nav_consumer(
     mut actions: MessageReader<NavAction>,
     controls_focus: Res<super::controls_panel::ControlsFocus>,
     lanes_focus: Res<super::lanes_panel::LanesFocus>,
-    selection: Res<super::drag::Selection>,
+    mut selection: ResMut<super::drag::Selection>,
     mut active: ResMut<super::tabs::ActiveTab>,
     mut focused: ResMut<FocusedRow>,
     mut level: ResMut<NavLevel>,
@@ -239,9 +262,40 @@ pub(super) fn settings_nav_consumer(
                         focused.0 = 0;
                         *level = NavLevel::Rows;
                     }
+                    // Widgets list: keyboard descends into the widget rows
+                    // (pads stay excluded by contract — `pad_excluded`).
+                    SystemVerb::NavigateDown | SystemVerb::Confirm
+                        if active.0 == CustomizeTab::Widgets =>
+                    {
+                        if selection.0.is_none() {
+                            selection.0 = Some(dtx_layout::WidgetKind::ALL[0]);
+                        }
+                        *level = NavLevel::Rows;
+                    }
                     _ => {}
                 },
                 _ => {
+                    // Widgets list rows: ↑/↓ move the selection; ↑ on the
+                    // first row returns focus to the tab bar.
+                    if active.0 == CustomizeTab::Widgets {
+                        let all = dtx_layout::WidgetKind::ALL;
+                        let current =
+                            selection.0.and_then(|kind| all.iter().position(|&k| k == kind));
+                        match action.verb {
+                            SystemVerb::NavigateDown => {
+                                let next = current.map_or(0, |i| (i + 1).min(all.len() - 1));
+                                if selection.0 != Some(all[next]) {
+                                    selection.0 = Some(all[next]);
+                                }
+                            }
+                            SystemVerb::NavigateUp => match current {
+                                Some(i) if i > 0 => selection.0 = Some(all[i - 1]),
+                                _ => *level = NavLevel::Rail,
+                            },
+                            _ => {}
+                        }
+                        continue;
+                    }
                     if !active.0.is_settings() || items.is_empty() {
                         continue;
                     }
@@ -573,21 +627,117 @@ mod tests {
 
     #[test]
     fn keyboard_cannot_descend_into_rowless_tabs() {
+        // Lanes has its own focus machine (`lanes_nav_consumer`); the generic
+        // settings descent must not fire there. Widgets DOES descend now (its
+        // rows are the widget list — see the App test below).
         let mut draft = dtx_config::Config::default();
         let mut focused = 0usize;
-        for tab in [CustomizeTab::Lanes, CustomizeTab::Widgets] {
-            let mut active = tab;
-            let mut at_rail = true;
-            apply_keyboard(
-                &mut active,
-                &mut focused,
-                &mut at_rail,
-                &mut draft,
-                SystemVerb::NavigateDown,
-                false,
-            );
-            assert!(at_rail, "{tab:?} has no settings rows to enter");
-        }
+        let mut active = CustomizeTab::Lanes;
+        let mut at_rail = true;
+        apply_keyboard(
+            &mut active,
+            &mut focused,
+            &mut at_rail,
+            &mut draft,
+            SystemVerb::NavigateDown,
+            false,
+        );
+        assert!(at_rail, "Lanes has no settings rows to enter");
+    }
+
+    fn app_in_tab(tab: CustomizeTab) -> App {
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .insert_state(game_shell::AppState::Performance)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<crate::editor::controls_panel::ControlsFocus>()
+            .init_resource::<crate::editor::lanes_panel::LanesFocus>()
+            .init_resource::<crate::editor::drag::Selection>()
+            .init_resource::<crate::editor::tabs::ConfigDraft>()
+            .init_resource::<crate::editor::bindings_capture::CaptureState>()
+            .init_resource::<crate::editor::profile_dialog::ProfileDialogState>()
+            .init_resource::<crate::editor::profile_state::PendingCloseState>()
+            .init_resource::<dtx_ui::ThemeResource>()
+            .insert_resource(crate::editor::EditorOpen(true))
+            .insert_resource(crate::editor::tabs::ActiveTab(tab))
+            .add_message::<NavAction>()
+            .add_message::<crate::editor::EditorCloseRequest>()
+            .add_plugins(plugin);
+        app.update();
+        app
+    }
+
+    fn press(app: &mut App, verb: SystemVerb) {
+        app.world_mut().write_message(NavAction {
+            verb,
+            source: InputSource::Keyboard,
+            coarse: false,
+            repeated: false,
+        });
+        app.update();
+    }
+
+    /// Keyboard users can descend into the Widgets list, move the selection,
+    /// and the selected row carries a visible amber focus ring (no hover
+    /// required).
+    #[test]
+    fn keyboard_descends_widgets_list_with_visible_focus_ring() {
+        use dtx_layout::WidgetKind;
+        let mut app = app_in_tab(CustomizeTab::Widgets);
+        let row = app
+            .world_mut()
+            .spawn((
+                crate::editor::ui::EditorButton::Select(WidgetKind::ALL[0]),
+                Outline::new(Val::Px(0.0), Val::Px(1.0), Color::NONE),
+            ))
+            .id();
+
+        press(&mut app, SystemVerb::NavigateDown);
+        assert_eq!(
+            app.world().resource::<crate::editor::drag::Selection>().0,
+            Some(WidgetKind::ALL[0]),
+            "Down from the bar enters the widget list at the first row"
+        );
+        let outline = app.world().get::<Outline>(row).unwrap();
+        assert_eq!(outline.width, Val::Px(2.0));
+        assert_eq!(
+            outline.color,
+            dtx_ui::Theme::default().select_yellow,
+            "focused widget row must carry the amber focus convention"
+        );
+
+        press(&mut app, SystemVerb::NavigateDown);
+        assert_eq!(
+            app.world().resource::<crate::editor::drag::Selection>().0,
+            Some(WidgetKind::ALL[1]),
+            "Down moves the widget selection"
+        );
+
+        press(&mut app, SystemVerb::NavigateUp);
+        press(&mut app, SystemVerb::NavigateUp);
+        let outline = app.world().get::<Outline>(row).unwrap();
+        assert_eq!(
+            outline.width,
+            Val::Px(0.0),
+            "Up past the first row returns focus to the tab bar and clears the ring"
+        );
+    }
+
+    /// The settings-row focus ring follows the amber focus convention.
+    #[test]
+    fn focused_settings_row_ring_is_amber() {
+        let mut app = app_in_tab(CustomizeTab::Gameplay);
+        let row = app
+            .world_mut()
+            .spawn((
+                crate::editor::panel::SettingRow(0),
+                Outline::new(Val::Px(0.0), Val::Px(2.0), Color::NONE),
+            ))
+            .id();
+        press(&mut app, SystemVerb::NavigateDown);
+        let outline = app.world().get::<Outline>(row).unwrap();
+        assert_eq!(outline.width, Val::Px(3.0));
+        assert_eq!(outline.color, dtx_ui::Theme::default().select_yellow);
     }
 
     #[test]

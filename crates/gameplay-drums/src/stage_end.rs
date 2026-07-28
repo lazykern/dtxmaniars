@@ -10,6 +10,8 @@
 
 use bevy::prelude::*;
 use dtx_ui::theme::Theme;
+use dtx_ui::widget::nav_legend::{PromptAction, PromptBarBundle, PromptSpec, PromptTrigger};
+use game_shell::navigation::{NavAction, NavContext, NavContextStack, SystemVerb};
 use game_shell::{request_transition, AppState, TransitionRequest};
 
 use crate::gauge::StageGauge;
@@ -119,6 +121,14 @@ fn spawn_failed_banner(
 
 fn spawn_banner(mut commands: Commands, mut timer: ResMut<BannerTimer>, label: &str, color: Color) {
     timer.0 = BANNER_MS;
+    // Own semantic input while the banner is up so the router delivers a
+    // Confirm NavAction (keyboard or kit pad, with the MIDI entry grace)
+    // instead of dropping it context-less.
+    commands.queue(|world: &mut World| {
+        if let Some(mut stack) = world.get_resource_mut::<NavContextStack>() {
+            stack.push(NavContext::ModalDialog);
+        }
+    });
     let theme = Theme::default();
     commands
         .spawn((
@@ -143,16 +153,27 @@ fn spawn_banner(mut commands: Commands, mut timer: ResMut<BannerTimer>, label: &
                 dtx_ui::SemanticText(dtx_ui::TypographyRole::Display),
                 TextColor(color),
             ));
+            // The banner auto-advances: say so honestly, and let the
+            // device-aware prompt bar name the actual skip binding
+            // (Enter for keyboard players, their bound pad for kit players).
             root.spawn((
-                Text::new("Press Enter to continue"),
-                Theme::label_font(),
-                dtx_ui::SemanticText(dtx_ui::TypographyRole::Body),
+                Text::new("Continuing…"),
+                Theme::font(dtx_ui::Typography.base_px(dtx_ui::TypographyRole::Prompt)),
+                dtx_ui::SemanticText(dtx_ui::TypographyRole::Prompt),
                 TextColor(theme.text_secondary),
             ));
+            root.spawn(PromptBarBundle::new(PromptSpec::new(vec![
+                PromptAction::new("Skip", [PromptTrigger::Verb(SystemVerb::Confirm)]),
+            ])));
         });
 }
 
-fn despawn_banner(mut commands: Commands, banners: Query<Entity, With<StageBanner>>) {
+fn despawn_banner(
+    mut commands: Commands,
+    banners: Query<Entity, With<StageBanner>>,
+    mut stack: ResMut<NavContextStack>,
+) {
+    stack.pop(NavContext::ModalDialog);
     for entity in &banners {
         commands.entity(entity).despawn();
     }
@@ -161,11 +182,20 @@ fn despawn_banner(mut commands: Commands, banners: Query<Entity, With<StageBanne
 fn advance_banner(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
+    mut nav: MessageReader<NavAction>,
     mut timer: ResMut<BannerTimer>,
     mut requests: MessageWriter<TransitionRequest>,
 ) {
     timer.0 -= time.delta_secs() * 1000.0;
-    let skip = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
+    // Router-delivered Confirm covers every device (kit pads included, behind
+    // the MIDI entry grace). Drain the reader fully: unread messages replay.
+    let mut confirm = false;
+    for action in nav.read() {
+        if action.verb == SystemVerb::Confirm {
+            confirm = true;
+        }
+    }
+    let skip = confirm || keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
     if timer.0 <= 0.0 || skip {
         request_transition(&mut requests, AppState::Result);
     }
@@ -195,6 +225,37 @@ mod tests {
         let run = app.world().resource::<game_shell::CompletedRunContext>();
         assert_eq!(run.kind, game_shell::RunKind::Normal);
         assert!((run.playback_rate - 0.75).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn routed_confirm_skips_banner_before_timeout() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .insert_resource(BannerTimer(BANNER_MS))
+            .add_message::<TransitionRequest>()
+            .add_message::<NavAction>()
+            .add_systems(Update, advance_banner);
+        let requested = |app: &App| {
+            app.world()
+                .resource::<Messages<TransitionRequest>>()
+                .iter_current_update_messages()
+                .map(|request| request.0)
+                .collect::<Vec<_>>()
+        };
+
+        app.update();
+        assert_eq!(requested(&app), vec![], "timer alone must not advance yet");
+
+        app.world_mut().write_message(NavAction {
+            verb: SystemVerb::Confirm,
+            source: game_shell::navigation::InputSource::MidiKit,
+            coarse: false,
+            repeated: false,
+        });
+        app.update();
+
+        assert_eq!(requested(&app), vec![AppState::Result]);
     }
 
     #[test]

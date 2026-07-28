@@ -155,6 +155,9 @@ fn spawn_overlay_on_open(
                 linebreak: bevy::text::LineBreak::NoWrap,
                 ..default()
             },
+            // Fixed size, no text-scale marker: this label rides the HudRoot
+            // stage transform and mirrors gameplay lane geometry (the live
+            // preview), so it must not grow with the UI Text Scale.
             dtx_ui::theme::Theme::font(12.0),
             TextColor(Color::WHITE),
             Visibility::Hidden,
@@ -246,9 +249,13 @@ fn sync_bind_overlay(
         return;
     };
 
+    // Every write below is equality-guarded: this sync runs each frame, and an
+    // unconditional write through a `Mut` marks the component `Changed` even
+    // when equal — for `Text` that re-shapes and mints a fresh glyph atlas per
+    // frame, leaking VRAM (see dtx-ui `apply_semantic_typography`).
     let Some((ch, col)) = col else {
-        *o_vis = Visibility::Hidden;
-        *l_vis = Visibility::Hidden;
+        o_vis.set_if_neq(Visibility::Hidden);
+        l_vis.set_if_neq(Visibility::Hidden);
         return;
     };
 
@@ -258,16 +265,13 @@ fn sync_bind_overlay(
     let height = pfl.lane_height();
     let accent = lanes.column_color(col);
 
-    o_node.left = Val::Px(left);
-    o_node.top = Val::Px(top);
-    o_node.width = Val::Px(width);
-    o_node.height = Val::Px(height);
-    *o_border = BorderColor::all(accent);
-    *o_vis = Visibility::Inherited;
+    set_rect(&mut o_node, left, top, Some((width, height)));
+    o_border.set_if_neq(BorderColor::all(accent));
+    o_vis.set_if_neq(Visibility::Inherited);
 
     // Lanes-tab selection: light the column only, no source caption.
     let Some(ch) = ch else {
-        *l_vis = Visibility::Hidden;
+        l_vis.set_if_neq(Visibility::Hidden);
         return;
     };
 
@@ -285,11 +289,36 @@ fn sync_bind_overlay(
     if sources.len() > shown {
         text.push_str(&format!("  +{}", sources.len() - shown));
     }
-    l_node.left = Val::Px(left);
-    l_node.top = Val::Px(top + height + 2.0);
-    l_text.0 = text;
-    *l_color = TextColor(accent);
-    *l_vis = Visibility::Inherited;
+    set_rect(&mut l_node, left, top + height + 2.0, None);
+    if l_text.0 != text {
+        l_text.0 = text;
+    }
+    if l_color.0 != accent {
+        *l_color = TextColor(accent);
+    }
+    l_vis.set_if_neq(Visibility::Inherited);
+}
+
+/// Equality-guarded absolute-rect update; `size` is `None` for auto-sized
+/// nodes (the source label pill).
+fn set_rect(node: &mut Mut<Node>, left: f32, top: f32, size: Option<(f32, f32)>) {
+    let left = Val::Px(left);
+    let top = Val::Px(top);
+    if node.left != left {
+        node.left = left;
+    }
+    if node.top != top {
+        node.top = top;
+    }
+    if let Some((width, height)) = size {
+        let (width, height) = (Val::Px(width), Val::Px(height));
+        if node.width != width {
+            node.width = width;
+        }
+        if node.height != height {
+            node.height = height;
+        }
+    }
 }
 
 /// Light every lane in `HighlightedChannels` (set while a shared chip is
@@ -307,14 +336,18 @@ fn sync_hover_outlines(
     for (slot, mut node, mut vis, mut border) in &mut pool {
         let channel = show.then(|| highlighted.0.get(slot.0)).flatten().copied();
         let Some(col) = channel.and_then(|ch| lanes.col_of(ch)) else {
-            *vis = Visibility::Hidden;
+            vis.set_if_neq(Visibility::Hidden);
             continue;
         };
-        node.left = Val::Px(pfl.col_left(col));
-        node.top = Val::Px(pfl.lane_top());
-        node.width = Val::Px(pfl.col_width(col));
-        node.height = Val::Px(pfl.lane_height());
-        *border = BorderColor::all(chrome::ACCENT);
-        *vis = Visibility::Inherited;
+        // Equality-guarded like `sync_bind_overlay`: per-frame sync must not
+        // mark unchanged components `Changed`.
+        set_rect(
+            &mut node,
+            pfl.col_left(col),
+            pfl.lane_top(),
+            Some((pfl.col_width(col), pfl.lane_height())),
+        );
+        border.set_if_neq(BorderColor::all(chrome::ACCENT));
+        vis.set_if_neq(Visibility::Inherited);
     }
 }

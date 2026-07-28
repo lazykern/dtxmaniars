@@ -94,7 +94,7 @@ fn spawn_ui_on_open(
                 row_gap: Val::Px(4.0),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.05, 0.05, 0.07, 0.92)),
+            BackgroundColor(t.stage_panel_bg),
             GlobalZIndex(crate::ui_z::EDITOR_CHROME),
         ))
         .id();
@@ -158,7 +158,14 @@ pub(super) fn spawn_button(
             padding: UiRect::axes(Val::Px(6.0), Val::Px(3.0)),
             ..default()
         },
-        BackgroundColor(Color::srgb(0.14, 0.14, 0.18)),
+        BackgroundColor(super::chrome::CHIP_BG),
+        // Driven by `keyboard_nav::update_widget_list_focus` while keyboard
+        // focus sits in the Widgets list.
+        Outline {
+            width: Val::Px(0.0),
+            offset: Val::Px(1.0),
+            color: Color::NONE,
+        },
         children![(
             Text::new(label.to_string()),
             dtx_ui::theme::Theme::font(12.0),
@@ -178,9 +185,9 @@ fn spawn_tab_button(
     active: bool,
 ) {
     let bg = if active {
-        Color::srgb(0.22, 0.3, 0.42)
+        super::chrome::ROW_SELECTED_BG
     } else {
-        Color::srgb(0.14, 0.14, 0.18)
+        super::chrome::CHIP_BG
     };
     p.spawn((
         TabButton(tab),
@@ -227,13 +234,13 @@ fn handle_buttons(
     for (interaction, button, mut bg) in &mut interactions {
         match *interaction {
             Interaction::Pressed => {
-                bg.0 = Color::srgb(0.25, 0.25, 0.32);
+                bg.0 = super::chrome::ROW_SELECTED_BG;
                 match *button {
                     EditorButton::Select(kind) => selection.0 = Some(kind),
                 }
             }
-            Interaction::Hovered => bg.0 = Color::srgb(0.2, 0.2, 0.26),
-            Interaction::None => bg.0 = Color::srgb(0.14, 0.14, 0.18),
+            Interaction::Hovered => bg.0 = super::chrome::CHIP_BORDER,
+            Interaction::None => bg.0 = super::chrome::CHIP_BG,
         }
     }
 }
@@ -247,9 +254,9 @@ fn highlight_selection(
         if matches!(interaction, Interaction::None) {
             let EditorButton::Select(kind) = *button;
             bg.0 = if selection.0 == Some(kind) {
-                Color::srgb(0.22, 0.3, 0.42)
+                super::chrome::ROW_SELECTED_BG
             } else {
-                Color::srgb(0.14, 0.14, 0.18)
+                super::chrome::CHIP_BG
             };
         }
     }
