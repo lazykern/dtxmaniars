@@ -44,14 +44,16 @@ subdirectory there, or point the scanner at another root:
 DTX_SONG_DIR=/absolute/path/to/songs dtxmaniars
 ```
 
-On Song Select, press `F6` to import ZIP or 7z archives, or drag archives into
-the window. RAR is identified but must be extracted manually. Press `F5` to
-rescan. DTX, GDA, and G2D drum charts are supported; see
+Drop a ZIP or 7z song archive anywhere in the game window to import it (drops
+during gameplay are queued until you leave). Settings > Library has an import
+file browser and a Rescan action. RAR is identified but must be extracted
+manually. DTX, GDA, and G2D drum charts are supported; see
 [Compatibility](docs/compatibility.md) for the precise chart, encoding, audio,
 visual, and recovery contract.
 
 Keyboard navigation uses arrows, `Enter`, and `Esc`. `Shift+Enter` starts
-Practice. From the title, `F1` opens settings and `F2` opens the layout editor.
+Practice. From the title, choose SETTINGS to open settings; the full layout
+editor opens from Settings > Visuals.
 The Controls tab manages keyboard and MIDI profiles, device selection,
 velocity threshold, lane bindings, and optional Pause/Restart system bindings.
 The Gameplay tab contains input offset and the guided 120 BPM calibration.

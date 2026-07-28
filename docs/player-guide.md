@@ -28,8 +28,10 @@ or more chart files and their relative media.
 Song Select supports:
 
 - type to search title, artist, genre, comment, chart path, or folder path;
-- `Tab` to cycle sort mode and `F5` to rescan;
-- `F6` to import ZIP/7z archives, or drag archives into the window;
+- `Tab` to cycle sort mode;
+- drag ZIP/7z archives into the window to import them — this works on any
+  screen, not just Song Select; rescanning and an import file browser live in
+  Settings > Library;
 - `F7` to toggle the highlighted chart's favorite state;
 - `Ctrl+1` favorites, `Ctrl+2` unplayed, `Ctrl+3` recent, and `Ctrl+4`
   near-level filters; these filters compose;
