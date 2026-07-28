@@ -39,6 +39,21 @@ impl GaugeBarWidget {
         }
     }
 
+    /// Tick under the motion policy: Reduced snaps the fill straight to the
+    /// target (the level itself is functional and always shown; only the
+    /// easing is decorative).
+    pub fn tick_with_motion(&mut self, delta_ms: f32, decision: crate::MotionDecision) {
+        match decision {
+            crate::MotionDecision::Full => self.tick(delta_ms),
+            crate::MotionDecision::Reduced => {
+                if !self.tween.finished {
+                    self.tween.finished = true;
+                    self.pct = self.tween.to;
+                }
+            }
+        }
+    }
+
     pub fn fill_width(&self) -> f32 {
         self.track_width * (self.pct / 100.0)
     }
@@ -129,6 +144,19 @@ pub fn sync_gauge_bar(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reduced_motion_snaps_fill_to_target() {
+        let mut g = GaugeBarWidget::default();
+        g.set_pct(80.0);
+        g.tick_with_motion(1.0, crate::MotionDecision::Reduced);
+        assert!((g.pct - 80.0).abs() < 0.01);
+        // Full motion still eases: one ms in, nowhere near the target.
+        let mut g = GaugeBarWidget::default();
+        g.set_pct(80.0);
+        g.tick_with_motion(1.0, crate::MotionDecision::Full);
+        assert!(g.pct < 79.0);
+    }
 
     #[test]
     fn fill_width_scales() {

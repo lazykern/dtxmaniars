@@ -37,6 +37,15 @@ impl ComboDisplay {
     pub fn scale(&self) -> f32 {
         self.bounce.value()
     }
+
+    /// Bounce scale under the motion policy: Reduced pins the combo number
+    /// at 1.0 (the count itself still updates).
+    pub fn scale_with(&self, decision: crate::MotionDecision) -> f32 {
+        match decision {
+            crate::MotionDecision::Full => self.bounce.value(),
+            crate::MotionDecision::Reduced => 1.0,
+        }
+    }
 }
 
 pub fn sync_combo_display(
@@ -48,7 +57,12 @@ pub fn sync_combo_display(
     for (mut display, mut text) in &mut q {
         display.set_combo(combo_value);
         display.tick(delta);
-        *text = Text::new(format!("{}x", display.last_combo));
+        let next = format!("{}x", display.last_combo);
+        // Equality guard: unconditional Text writes re-shape every frame and
+        // leak glyph atlases (see typography.rs).
+        if text.0 != next {
+            *text = Text::new(next);
+        }
     }
 }
 
@@ -61,5 +75,14 @@ mod tests {
         let mut d = ComboDisplay::default();
         d.set_combo(10);
         assert!(!d.bounce.finished);
+    }
+
+    #[test]
+    fn reduced_motion_pins_scale_but_keeps_count() {
+        let mut d = ComboDisplay::default();
+        d.set_combo(10);
+        assert!(d.scale_with(crate::MotionDecision::Full) > 1.0);
+        assert_eq!(d.scale_with(crate::MotionDecision::Reduced), 1.0);
+        assert_eq!(d.last_combo, 10);
     }
 }

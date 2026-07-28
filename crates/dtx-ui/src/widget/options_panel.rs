@@ -31,6 +31,7 @@ pub fn spawn_options_panel(commands: &mut Commands, parent: Entity, theme: &Them
             },
             Text::new("OPTIONS"),
             Theme::font(12.0),
+            crate::AccessibleText,
             TextColor(theme.text_secondary),
         ));
         let labels = ["Speed", "Risky", "Auto", "Mirror"];
@@ -47,6 +48,7 @@ pub fn spawn_options_panel(commands: &mut Commands, parent: Entity, theme: &Them
                 },
                 Text::new(format!("{label:<8} —")),
                 Theme::font(13.0),
+                crate::AccessibleText,
                 TextColor(theme.text_primary),
             ));
         }

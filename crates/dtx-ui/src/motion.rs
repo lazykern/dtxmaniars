@@ -202,12 +202,16 @@ pub fn beat_pulse_system(
             .as_deref()
             .is_some_and(|policy| policy.motion_decision() == crate::MotionDecision::Reduced)
         {
-            tf.scale = Vec2::ONE;
+            if tf.scale != Vec2::ONE {
+                tf.scale = Vec2::ONE;
+            }
             continue;
         }
         pulse.tick(time.delta_secs());
-        let s = pulse.scale();
-        tf.scale = Vec2::splat(s);
+        let s = Vec2::splat(pulse.scale());
+        if tf.scale != s {
+            tf.scale = s;
+        }
     }
 }
 

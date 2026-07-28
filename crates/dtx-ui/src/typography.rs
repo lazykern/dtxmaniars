@@ -12,6 +12,9 @@ pub enum TypographyRole {
     Body,
     Label,
     Hint,
+    /// Prompt-bar key chips and verb labels. Players read these from
+    /// kit-throne distance (1-1.5m+), so the base is above Body/Label.
+    Prompt,
     Hud,
 }
 
@@ -52,6 +55,7 @@ impl Typography {
             TypographyRole::Body => 16.0,
             TypographyRole::Label => 16.0,
             TypographyRole::Hint => 14.0,
+            TypographyRole::Prompt => 18.0,
             TypographyRole::Hud => 32.0,
         }
     }
@@ -187,6 +191,19 @@ mod tests {
             20.0
         );
         assert!(typography.px(TypographyRole::Hint, dtx_config::TextScale::Standard) >= 14.0);
+        // Prompt-bar text must never fall below the Body/Label base.
+        assert!(
+            typography.base_px(TypographyRole::Prompt)
+                >= typography.base_px(TypographyRole::Body)
+        );
+        assert_eq!(
+            typography.px(TypographyRole::Prompt, dtx_config::TextScale::Standard),
+            18.0
+        );
+        assert_eq!(
+            typography.px(TypographyRole::Prompt, dtx_config::TextScale::XLarge),
+            27.0
+        );
         assert_eq!(
             typography.px(TypographyRole::Hud, dtx_config::TextScale::XLarge),
             48.0

@@ -57,7 +57,7 @@ impl Default for Theme {
             stage_bg: Color::srgb(0.02, 0.02, 0.02), // #050505
             stage_panel_bg: Color::srgba(0.051, 0.051, 0.051, 0.93), // #0d0d0dee
             stage_panel_border: Color::srgb(0.267, 0.267, 0.267), // #444444
-            select_yellow: Color::srgb(1.0, 0.8, 0.0), // #ffcc00
+            select_yellow: Color::srgb(1.0, 0.68, 0.1), // #ffad1a amber (UI utility; distinct from judgment gold)
             clear_green: Color::srgb(0.0, 0.8, 0.533), // #00cc88
             skill_bar_fill: Color::srgb(1.0, 0.8, 0.0),
         }
@@ -130,7 +130,7 @@ impl Theme {
             0 => Color::srgb(0.0, 0.533, 1.0),   // #0088ff BASIC
             1 => Color::srgb(1.0, 0.8, 0.0),     // #ffcc00 ADVANCED
             2 => Color::srgb(1.0, 0.267, 0.267), // #ff4444 EXTREME
-            _ => Color::srgb(0.8, 0.2, 1.0),     // #cc33ff MASTER+
+            _ => Color::srgb(0.9, 0.2, 0.85),    // #e633d9 MASTER+ (magenta; distinct from LC lane purple)
         }
     }
 
@@ -176,11 +176,19 @@ mod tests {
     }
 
     #[test]
-    fn stage_palette_black_bg_yellow_select() {
+    fn stage_palette_black_bg_amber_select() {
         let t = Theme::default();
         assert!(t.stage_bg.to_srgba().red < 0.05);
         let y = t.select_yellow.to_srgba();
-        assert!(y.red > 0.9 && y.green > 0.7 && y.blue < 0.1);
+        assert!(y.red > 0.9 && y.green > 0.5 && y.blue < 0.2);
+        // UI-utility amber must not read as judgment gold.
+        assert_ne!(t.select_yellow, t.judgment_perfect);
+    }
+
+    #[test]
+    fn master_difficulty_is_distinct_from_lc_lane_purple() {
+        let t = Theme::default();
+        assert_ne!(t.difficulty_color(3), t.lane_colors()[0]);
     }
 
     #[test]

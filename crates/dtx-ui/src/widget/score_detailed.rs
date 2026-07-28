@@ -63,6 +63,7 @@ pub fn spawn_score_detailed_panel(
             },
             Text::new("SCORE"),
             scaled_font(scale, 18.0),
+            crate::AccessibleText,
             TextColor(theme.text_secondary),
         ));
 
@@ -80,6 +81,7 @@ pub fn spawn_score_detailed_panel(
             },
             Text::new("0"),
             scaled_font(scale, 36.0),
+            crate::AccessibleText,
             TextColor(theme.text_primary),
         ));
 
@@ -139,6 +141,7 @@ pub fn spawn_score_detailed_panel(
                 },
                 Text::new(format!("{label:<8} 0   0%")),
                 scaled_font(scale, 15.0),
+                crate::AccessibleText,
                 TextColor(*color),
             ));
         }
@@ -157,6 +160,7 @@ pub fn spawn_score_detailed_panel(
             },
             Text::new("BASIC 0.00"),
             scaled_font(scale, 14.0),
+            crate::AccessibleText,
             TextColor(Color::srgb(1.0, 0.25, 0.25)),
         ));
 
@@ -174,6 +178,7 @@ pub fn spawn_score_detailed_panel(
             },
             Text::new("100.00%"),
             scaled_font(scale, 36.0),
+            crate::AccessibleText,
             TextColor(theme.text_primary),
         ));
 
@@ -191,6 +196,7 @@ pub fn spawn_score_detailed_panel(
             },
             Text::new("Fast 0   Slow 0"),
             scaled_font(scale, 13.0),
+            crate::AccessibleText,
             TextColor(theme.text_secondary),
         ));
 
@@ -208,6 +214,7 @@ pub fn spawn_score_detailed_panel(
             },
             Text::new("SKILL"),
             scaled_font(scale, 13.0),
+            crate::AccessibleText,
             TextColor(theme.text_secondary),
         ));
 
@@ -225,6 +232,7 @@ pub fn spawn_score_detailed_panel(
             },
             Text::new("0.00"),
             scaled_font(scale, 28.0),
+            crate::AccessibleText,
             TextColor(theme.accent),
         ));
     });

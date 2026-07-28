@@ -80,12 +80,14 @@ pub fn spawn_difficulty_grid(parent: &mut ChildSpawnerCommands, theme: &Theme) {
                     box_l.spawn((
                         Text::new("BEST ACHIEVEMENT"),
                         Theme::font(9.0),
+                        crate::AccessibleText,
                         TextColor(theme.text_secondary),
                     ));
                     box_l.spawn((
                         DifficultySlotScore(i),
                         Text::new(""),
                         Theme::font(13.0),
+                        crate::AccessibleText,
                         TextColor(theme.text_primary),
                     ));
                 });
@@ -108,6 +110,7 @@ pub fn spawn_difficulty_grid(parent: &mut ChildSpawnerCommands, theme: &Theme) {
                         BackgroundColor(theme.difficulty_color(i as u8)),
                         Text::new(""),
                         Theme::font(11.0),
+                        crate::AccessibleText,
                         TextColor(theme.text_primary),
                     ));
                     box_r
@@ -122,6 +125,7 @@ pub fn spawn_difficulty_grid(parent: &mut ChildSpawnerCommands, theme: &Theme) {
                                 DifficultySlotLevel(i),
                                 Text::new("--"),
                                 Theme::font(28.0),
+                                crate::AccessibleText,
                                 TextColor(theme.text_primary),
                             ));
                         });

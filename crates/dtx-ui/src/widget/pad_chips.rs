@@ -116,6 +116,7 @@ pub fn spawn_pad_chips(commands: &mut Commands, parent: Entity, _theme: &Theme) 
                     },
                     Text::new(*label),
                     crate::theme::Theme::font(14.0),
+                    crate::AccessibleText,
                     TextColor(Color::WHITE),
                 ));
             });

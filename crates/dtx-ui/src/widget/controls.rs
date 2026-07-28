@@ -134,6 +134,7 @@ pub fn spawn_stepper(
                 children![(
                     Text::new("-"),
                     Theme::font(12.0),
+                    crate::AccessibleText,
                     TextColor(theme.text_primary)
                 )],
             ),
@@ -141,6 +142,7 @@ pub fn spawn_stepper(
                 StepperLabel,
                 Text::new(""),
                 Theme::font(12.0),
+                crate::AccessibleText,
                 TextColor(theme.text_primary),
                 Node {
                     min_width: Val::Px(44.0),
@@ -158,6 +160,7 @@ pub fn spawn_stepper(
                 children![(
                     Text::new("+"),
                     Theme::font(12.0),
+                    crate::AccessibleText,
                     TextColor(theme.text_primary)
                 )],
             ),

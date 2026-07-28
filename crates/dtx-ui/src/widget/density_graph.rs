@@ -47,6 +47,7 @@ pub fn spawn_density_graph(parent: &mut ChildSpawnerCommands, theme: &Theme) {
     parent.spawn((
         Text::new("END"),
         Theme::font(10.0),
+        crate::AccessibleText,
         TextColor(theme.text_secondary),
     ));
     parent
@@ -79,6 +80,7 @@ pub fn spawn_density_graph(parent: &mut ChildSpawnerCommands, theme: &Theme) {
     parent.spawn((
         Text::new("START"),
         Theme::font(10.0),
+        crate::AccessibleText,
         TextColor(theme.text_secondary),
     ));
     parent
@@ -94,12 +96,14 @@ pub fn spawn_density_graph(parent: &mut ChildSpawnerCommands, theme: &Theme) {
             footer.spawn((
                 Text::new("TOTAL NOTES"),
                 Theme::font(10.0),
+                crate::AccessibleText,
                 TextColor(theme.text_secondary),
             ));
             footer.spawn((
                 DensityTotalText,
                 Text::new("0"),
                 Theme::font(22.0),
+                crate::AccessibleText,
                 TextColor(theme.text_primary),
             ));
         });

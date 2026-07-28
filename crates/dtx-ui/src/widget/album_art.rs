@@ -126,11 +126,27 @@ const TOTAL_MS: u32 = FADE_OUT_MS + FADE_IN_MS;
 ///    elapsed_ms to FADE_OUT_MS so the next tick starts the fade-in.
 pub fn album_art_tween_system(
     time: Res<Time>,
+    policy: Option<Res<crate::AccessibilityPolicy>>,
     mut query: Query<(&mut AlbumArt, Option<&mut ImageNode>)>,
 ) {
     let delta_ms = (time.delta_secs() * 1000.0) as u32;
+    let reduced = policy
+        .as_deref()
+        .is_some_and(|policy| policy.motion_decision() == crate::MotionDecision::Reduced);
 
     for (mut art, mut image) in &mut query {
+        // Reduce Motion: the swap still happens (state change kept), just
+        // instantly instead of via the audio-synced crossfade.
+        if reduced {
+            if art.requested || art.is_flying {
+                art.requested = false;
+                art.is_flying = false;
+                art.elapsed_ms = 0;
+                art.apply_pending(image.as_deref_mut());
+                art.opacity = 1.0;
+            }
+            continue;
+        }
         // Advance in-flight tweens.
         if art.is_flying {
             art.elapsed_ms = art.elapsed_ms.saturating_add(delta_ms);
@@ -353,6 +369,38 @@ mod tests {
         assert!(image.color.alpha().abs() < 0.001);
         let bg = app.world().get::<BackgroundColor>(entity).unwrap();
         assert!((bg.0.alpha() - 0.18).abs() < 0.001);
+    }
+
+    /// Under Reduce Motion the swap is applied instantly — no crossfade,
+    /// but the state change (new art) still happens.
+    #[test]
+    fn reduced_motion_swaps_instantly() {
+        let mut app = test_app();
+        app.insert_resource(crate::AccessibilityPolicy::from(
+            &dtx_config::AccessibilityConfig {
+                reduce_motion: true,
+                ..Default::default()
+            },
+        ));
+
+        let entity = app
+            .world_mut()
+            .spawn((
+                AlbumArt::default(),
+                BackgroundColor(Color::WHITE),
+                ImageNode::default(),
+            ))
+            .id();
+        app.world_mut()
+            .get_mut::<AlbumArt>(entity)
+            .unwrap()
+            .request_swap(Some(Handle::default()));
+        app.update();
+
+        let art = app.world().get::<AlbumArt>(entity).unwrap();
+        assert!(!art.is_flying);
+        assert!(art.has_art);
+        assert!((art.opacity - 1.0).abs() < 0.001);
     }
 
     /// A request arriving mid-flight hard-cuts: opacity drops to 0

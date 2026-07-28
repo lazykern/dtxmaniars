@@ -75,20 +75,42 @@ pub fn spawn_lane_flush_strip(
     entities
 }
 
+/// Display alpha for a flush at decayed `alpha` under the flash policy:
+/// Full = bright decaying flash, Reduced = steady low-alpha acknowledgement
+/// (same duration, no oscillation).
+pub fn flush_display_alpha(alpha: f32, decision: crate::FlashDecision) -> f32 {
+    match decision {
+        crate::FlashDecision::Full => alpha * 0.6,
+        crate::FlashDecision::Reduced => 0.2,
+    }
+}
+
 pub fn tick_lane_flushes(
     theme: &Theme,
+    decision: crate::FlashDecision,
     mut q: Query<(&mut LaneFlushWidget, &mut BackgroundColor, &mut Visibility)>,
 ) {
     let accent = theme.accent.to_srgba();
     for (mut flush, mut bg, mut vis) in &mut q {
         flush.tick();
-        let a = flush.alpha();
-        if flush.is_active() {
-            *vis = Visibility::Visible;
-            bg.0 = Color::srgba(accent.red, accent.green, accent.blue, a * 0.6);
+        let a = if flush.is_active() {
+            flush_display_alpha(flush.alpha(), decision)
         } else {
-            *vis = Visibility::Hidden;
-            bg.0 = Color::srgba(accent.red, accent.green, accent.blue, 0.0);
+            0.0
+        };
+        let next_vis = if flush.is_active() {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        };
+        let next_bg = Color::srgba(accent.red, accent.green, accent.blue, a);
+        // Equality guards: idle strips must not dirty BackgroundColor/Visibility
+        // every frame.
+        if *vis != next_vis {
+            *vis = next_vis;
+        }
+        if bg.0 != next_bg {
+            bg.0 = next_bg;
         }
     }
 }
@@ -96,6 +118,21 @@ pub fn tick_lane_flushes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reduced_flashes_suppress_the_decaying_flash() {
+        // Full: bright, decaying with alpha. Reduced: constant subdued level.
+        assert!(flush_display_alpha(1.0, crate::FlashDecision::Full) > 0.5);
+        assert!(
+            flush_display_alpha(1.0, crate::FlashDecision::Full)
+                > flush_display_alpha(0.25, crate::FlashDecision::Full)
+        );
+        assert_eq!(
+            flush_display_alpha(1.0, crate::FlashDecision::Reduced),
+            flush_display_alpha(0.25, crate::FlashDecision::Reduced)
+        );
+        assert!(flush_display_alpha(1.0, crate::FlashDecision::Reduced) < 0.3);
+    }
 
     #[test]
     fn flush_decays() {

@@ -79,6 +79,7 @@ pub fn spawn_now_playing(
             },
             Text::new("— no chart —"),
             scaled_font(scale, 14.0),
+            crate::AccessibleText,
             TextColor(theme.text_primary),
         ));
         p.spawn((
@@ -94,6 +95,7 @@ pub fn spawn_now_playing(
             },
             Text::new(""),
             scaled_font(scale, 12.0),
+            crate::AccessibleText,
             TextColor(theme.text_secondary),
         ));
         p.spawn((

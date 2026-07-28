@@ -28,8 +28,9 @@ pub fn spawn_playfield_speed(
                 height: Val::Px(18.0 * scale),
                 ..default()
             },
-            Text::new("SPEED 1.0"),
+            Text::new("SCROLL 1.0x"),
             scaled_font(scale, 13.0),
+            crate::AccessibleText,
             TextColor(theme.text_secondary),
         ));
     });

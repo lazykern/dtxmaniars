@@ -52,25 +52,34 @@ pub fn spawn_play_history(parent: &mut ChildSpawnerCommands, theme: &Theme) {
             flex_direction: FlexDirection::Column,
             row_gap: Val::Px(4.0),
             padding: UiRect::axes(Val::Px(12.0), Val::Px(8.0)),
+            // No-wrap rows overflow the narrow rail at large Text Scale;
+            // clip at the panel edge instead of spilling under neighbors.
+            overflow: Overflow::clip(),
             ..default()
         })
         .with_children(|col| {
             col.spawn((
                 Text::new("PLAY HISTORY"),
                 Theme::font(12.0),
+                crate::AccessibleText,
                 TextColor(theme.clear_green),
             ));
             col.spawn((
                 HistoryEmptyText,
                 Text::new("NO PLAYS"),
                 Theme::font(12.0),
+                crate::AccessibleText,
                 TextColor(theme.text_secondary),
             ));
             for i in 0..HISTORY_MAX_ROWS {
                 col.spawn((
                     HistoryRowText(i),
                     Text::new(""),
+                    // One play per line: the date column must never wrap onto
+                    // a second line in a narrow panel.
+                    TextLayout::no_wrap(),
                     Theme::font(12.0),
+                    crate::AccessibleText,
                     TextColor(theme.text_primary),
                 ));
             }
@@ -179,5 +188,21 @@ mod tests {
             .collect();
         assert!(texts.iter().any(|t| t == "PLAY HISTORY"));
         assert!(texts.iter().any(|t| t == "NO PLAYS"));
+
+        assert!(
+            world
+                .query::<(&HistoryRowText, &TextLayout)>()
+                .iter(world)
+                .all(|(_, layout)| layout.linebreak == bevy::text::LineBreak::NoWrap),
+            "history rows must never wrap"
+        );
+
+        // Text Scale coverage: every player-facing text in this widget must
+        // carry a scale marker.
+        let unmarked = world
+            .query_filtered::<&Text, bevy::prelude::Without<crate::AccessibleText>>()
+            .iter(world)
+            .count();
+        assert_eq!(unmarked, 0, "all play-history text must respond to Text Scale");
     }
 }

@@ -1,7 +1,4 @@
 //! Binding-aware navigation prompts.
-//!
-//! `spawn_legacy_nav_legend` exists solely for the PR8 layout-editor
-//! router/chrome migration.
 
 use bevy::prelude::*;
 use dtx_core::EChannel;
@@ -213,9 +210,19 @@ pub(crate) fn refresh_prompt_bars(
         }
 
         node.display = Display::Flex;
+        let device = prompt.device;
         commands
             .entity(entity)
-            .with_children(|parent| spawn_prompt_content(parent, &theme.0, &items));
+            .with_children(|parent| spawn_prompt_content(parent, &theme.0, &items, device));
+    }
+}
+
+/// Prompt text is read from kit-throne distance. Kit players sit farthest
+/// from the screen, so their prompts render one role step larger.
+const fn prompt_role(device: PromptDevice) -> crate::TypographyRole {
+    match device {
+        PromptDevice::MidiKit => crate::TypographyRole::Heading,
+        _ => crate::TypographyRole::Prompt,
     }
 }
 
@@ -223,7 +230,10 @@ fn spawn_prompt_content(
     parent: &mut ChildSpawnerCommands,
     theme: &Theme,
     items: &[RenderedPrompt],
+    device: PromptDevice,
 ) {
+    let role = prompt_role(device);
+    let font = || Theme::font(crate::Typography.base_px(role));
     parent
         .spawn((
             PromptBarContent,
@@ -266,15 +276,15 @@ fn spawn_prompt_content(
                             BackgroundColor(chip_color),
                             children![(
                                 Text::new(item.binding.clone()),
-                                Theme::font(10.0),
-                                crate::SemanticText(crate::TypographyRole::Hint),
+                                font(),
+                                crate::SemanticText(role),
                                 TextColor(text_color),
                             )],
                         ));
                         cell.spawn((
                             Text::new(item.text),
-                            Theme::font(10.0),
-                            crate::SemanticText(crate::TypographyRole::Hint),
+                            font(),
+                            crate::SemanticText(role),
                             TextColor(text_color),
                         ));
                     });
@@ -423,66 +433,6 @@ const fn format_mouse_gesture(gesture: MouseGesture) -> &'static str {
         MouseGesture::Wheel => "Wheel",
         MouseGesture::Drag => "Drag",
     }
-}
-
-/// Marks a legend bar so surfaces can despawn and rebuild it on level change.
-#[derive(Component)]
-pub struct NavLegend;
-
-/// One `(pad, verb)` cell, e.g. `("HH", "up")`.
-pub type LegendItem<'a> = (&'a str, &'a str);
-
-/// Spawn the layout editor's legacy raw-pair legend.
-pub fn spawn_legacy_nav_legend(
-    parent: &mut ChildSpawnerCommands,
-    theme: &Theme,
-    items: &[LegendItem<'_>],
-) {
-    parent
-        .spawn((
-            NavLegend,
-            Node {
-                width: Val::Percent(100.0),
-                flex_direction: FlexDirection::Row,
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                column_gap: Val::Px(12.0),
-                padding: UiRect::all(Val::Px(7.0)),
-                margin: UiRect::top(Val::Px(6.0)),
-                ..default()
-            },
-        ))
-        .with_children(|bar| {
-            for (pad, verb) in items {
-                bar.spawn(Node {
-                    flex_direction: FlexDirection::Row,
-                    align_items: AlignItems::Center,
-                    column_gap: Val::Px(4.0),
-                    ..default()
-                })
-                .with_children(|cell| {
-                    cell.spawn((
-                        Node {
-                            padding: UiRect::axes(Val::Px(5.0), Val::Px(1.0)),
-                            ..default()
-                        },
-                        BackgroundColor(Color::srgb(0.18, 0.18, 0.24)),
-                        children![(
-                            Text::new(*pad),
-                            Theme::font(10.0),
-                            crate::SemanticText(crate::TypographyRole::Hint),
-                            TextColor(theme.text_primary),
-                        )],
-                    ));
-                    cell.spawn((
-                        Text::new(*verb),
-                        Theme::font(10.0),
-                        crate::SemanticText(crate::TypographyRole::Hint),
-                        TextColor(theme.text_secondary),
-                    ));
-                });
-            }
-        });
 }
 
 #[cfg(test)]
@@ -688,7 +638,7 @@ mod tests {
     }
 
     #[test]
-    fn prompt_text_uses_xlarge_semantic_hint_typography() {
+    fn prompt_text_uses_xlarge_semantic_prompt_typography() {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .init_resource::<ButtonInput<KeyCode>>()
@@ -713,7 +663,7 @@ mod tests {
             .iter(app.world())
             .filter(|(text, semantic, _)| {
                 matches!(text.0.as_str(), "Enter" | "Confirm")
-                    && **semantic == crate::SemanticText(crate::TypographyRole::Hint)
+                    && **semantic == crate::SemanticText(crate::TypographyRole::Prompt)
             })
             .map(|(text, _, font)| (text.0.clone(), font.font_size))
             .collect::<Vec<_>>();
@@ -721,7 +671,39 @@ mod tests {
         assert_eq!(prompt_text.len(), 2);
         assert!(prompt_text
             .iter()
-            .all(|(_, size)| *size == bevy::text::FontSize::Px(21.0)));
+            .all(|(_, size)| *size == bevy::text::FontSize::Px(27.0)));
+    }
+
+    /// Kit players sit farthest from the screen: a MIDI-kit prompt bar
+    /// renders one role step larger than the keyboard/mouse Prompt role.
+    #[test]
+    fn midi_kit_prompt_bar_renders_one_role_step_larger() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .add_plugins(crate::plugin);
+        let bar = app
+            .world_mut()
+            .spawn(PromptBarBundle::new(PromptSpec::new(vec![
+                PromptAction::new("Confirm", [PromptTrigger::Verb(SystemVerb::Confirm)]),
+            ])))
+            .id();
+        app.update();
+
+        app.world_mut().get_mut::<PromptBar>(bar).unwrap().device = PromptDevice::MidiKit;
+        app.update();
+
+        let roles = app
+            .world_mut()
+            .query_filtered::<&crate::SemanticText, With<Text>>()
+            .iter(app.world())
+            .map(|semantic| semantic.0)
+            .collect::<Vec<_>>();
+        assert!(!roles.is_empty());
+        assert!(roles
+            .iter()
+            .all(|role| *role == crate::TypographyRole::Heading));
     }
 
     #[test]

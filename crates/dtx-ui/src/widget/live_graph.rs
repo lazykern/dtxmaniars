@@ -104,6 +104,7 @@ pub fn spawn_live_graph(
                 },
                 Text::new(label),
                 Theme::font(10.0 * scale),
+                crate::AccessibleText,
                 TextColor(theme.text_secondary),
             ));
         }

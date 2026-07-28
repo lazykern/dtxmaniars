@@ -98,12 +98,14 @@ pub fn spawn_badge_row(
             row.spawn((
                 Text::new(label),
                 Theme::font(12.0),
+                crate::AccessibleText,
                 TextColor(theme.clear_green),
             ));
             row.spawn((
                 BadgeValueText { decimals },
                 Text::new(initial),
                 Theme::font(26.0),
+                crate::AccessibleText,
                 TextColor(theme.text_primary),
             ));
         });
