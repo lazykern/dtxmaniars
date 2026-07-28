@@ -480,6 +480,7 @@ fn spawn_lane_detail_card(
                     c,
                     t,
                     Slider {
+                        label: "Lane width",
                         min: dtx_layout::MIN_LANE_WIDTH,
                         max: dtx_layout::MAX_LANE_WIDTH,
                     },

@@ -21,6 +21,7 @@
 //! is the real signal.
 
 use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
 
 use super::bindings_capture::{ArrivedChoice, ArrivedInput, CaptureState, MouseArrivedInput};
 use super::chrome;
@@ -47,6 +48,7 @@ pub(super) fn plugin(app: &mut App) {
         Update,
         (
             sync_capture_modal,
+            sync_capture_width,
             update_capture_live_text,
             handle_capture_mouse_input.before(super::bindings_capture::capture_binding),
         )
@@ -54,6 +56,19 @@ pub(super) fn plugin(app: &mut App) {
             .run_if(super::editor_open),
     )
     .add_systems(OnExit(game_shell::AppState::Performance), despawn_modal);
+}
+
+fn sync_capture_width(
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut roots: Query<&mut Node, With<CaptureModalRoot>>,
+) {
+    let Ok(window) = windows.single() else { return };
+    let width = Val::Px(chrome::left_panel_width(window.width()));
+    for mut node in &mut roots {
+        if node.width != width {
+            node.width = width;
+        }
+    }
 }
 
 fn despawn_modal(mut commands: Commands, roots: Query<Entity, With<CaptureModalRoot>>) {

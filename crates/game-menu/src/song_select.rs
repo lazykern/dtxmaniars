@@ -25,6 +25,7 @@
 //! - TAB key (or clicking the SORT chip) cycles sort mode.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use bevy::image::{ImageFormatSetting, ImageLoaderSettings};
@@ -61,7 +62,6 @@ use game_shell::{
     SystemVerb, TransitionRequest, despawn_stage, request_transition,
 };
 
-use crate::chart_stats::ChartStatsMeasurement;
 use crate::discovery::{DiscoveryFilters, filtered_indices, random_candidate};
 
 // ===== Layout constants =====
@@ -738,26 +738,18 @@ fn ensure_song_db_loaded(mut db: ResMut<SongDb>) {
     }
 }
 
-fn discovery_status_text(
-    filters: &DiscoveryFilters,
-    chart_stats: &ChartStatsMeasurement,
-) -> String {
-    let chart_cost = chart_stats
-        .elapsed
-        .map(|elapsed| format!(" • chart stats {:.1?}", elapsed))
-        .unwrap_or_default();
-    format!("{}{}", filters.active_description(), chart_cost,)
+fn discovery_status_text(filters: &DiscoveryFilters) -> String {
+    filters.active_description()
 }
 
 fn update_discovery_summary(
     filters: Res<DiscoveryFilters>,
-    chart_stats: Res<ChartStatsMeasurement>,
     mut summaries: Query<&mut Text, With<DiscoverySummary>>,
 ) {
-    if !filters.is_changed() && !chart_stats.is_changed() {
+    if !filters.is_changed() {
         return;
     }
-    let text = discovery_status_text(&filters, &chart_stats);
+    let text = discovery_status_text(&filters);
     for mut summary in &mut summaries {
         *summary = Text::new(text.clone());
     }
@@ -852,11 +844,11 @@ fn update_hovered_selection(cfg: &mut dtx_config::Config, path: &Path, difficult
 fn spawn_song_select(
     mut commands: Commands,
     selection_state: Res<SongSelectSelection>,
+    selection: Res<Selection>,
     db: Res<SongDb>,
     assets: Res<AssetServer>,
     theme: Res<ThemeResource>,
     filters: Res<DiscoveryFilters>,
-    chart_stats: Res<ChartStatsMeasurement>,
     focus: Res<SongSelectFocus>,
 ) {
     let t = theme.0;
@@ -923,22 +915,17 @@ fn spawn_song_select(
                                     Node {
                                         flex_direction: FlexDirection::Row,
                                         align_items: AlignItems::Center,
-                                        padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                                        padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
                                         border: UiRect::all(Val::Px(1.0)),
-                                        min_width: Val::Px(200.0),
                                         ..default()
                                     },
-                                    BackgroundColor(t.stage_panel_bg),
-                                    BorderColor::all(t.stage_panel_border),
+                                    BackgroundColor(Color::NONE),
+                                    BorderColor::all(Color::NONE),
                                 ))
                                 .with_children(|field| {
-                                    // No icon glyph: ⌕/🔍 have spotty font
-                                    // coverage (tofu risk); the bordered
-                                    // field + placeholder carries the
-                                    // affordance.
                                     field.spawn((
                                         SearchText,
-                                        Text::new("type to search…"),
+                                        Text::new("TYPE TO SEARCH  /"),
                                         Theme::font(13.0),
                                         dtx_ui::SemanticText(dtx_ui::TypographyRole::Hint),
                                         TextColor(t.text_secondary),
@@ -974,7 +961,7 @@ fn spawn_song_select(
                             left: Val::Px(20.0),
                             ..default()
                         },
-                        Text::new(discovery_status_text(&filters, &chart_stats)),
+                        Text::new(discovery_status_text(&filters)),
                         Theme::font(11.0),
                         dtx_ui::SemanticText(dtx_ui::TypographyRole::Hint),
                         TextColor(t.text_secondary),
@@ -1154,7 +1141,15 @@ fn spawn_song_select(
                         BorderColor::all(t.stage_panel_border),
                     ))
                     .with_children(|wheel| {
-                        spawn_wheel_rows(wheel, &selection_state, &db, &assets, &t, &filters);
+                        spawn_wheel_rows(
+                            wheel,
+                            &selection_state,
+                            selection.folder,
+                            &db,
+                            &assets,
+                            &t,
+                            &filters,
+                        );
                     });
 
                     let mut prompts = PromptBarBundle::new(song_select_prompt_spec(*focus));
@@ -1184,11 +1179,22 @@ fn folder_display_chart(folder: &SongFolderView, db: &SongDb) -> Option<usize> {
         .or_else(|| folder.chart_indices.first().copied())
 }
 
-/// Spawn one absolute-positioned row per visible folder. Positions are
-/// written every frame by `wheel_layout_system`.
+/// The small, bounded slice of rows needed to cover the visible wheel arc.
+fn wheel_window(selected: usize, len: usize) -> Range<usize> {
+    let radius = VISIBLE_HALF as usize + 2;
+    let capacity = (radius * 2 + 1).min(len);
+    let start = selected
+        .saturating_sub(radius)
+        .min(len.saturating_sub(capacity));
+    start..start + capacity
+}
+
+/// Spawn only the bounded window of folders around the selection. Positions
+/// are written every frame by `wheel_layout_system`; row indices stay absolute.
 fn spawn_wheel_rows(
     wheel: &mut ChildSpawnerCommands,
     selection_state: &SongSelectSelection,
+    selected: usize,
     db: &SongDb,
     assets: &AssetServer,
     t: &Theme,
@@ -1215,7 +1221,14 @@ fn spawn_wheel_rows(
         ));
         return;
     }
-    for (i, folder) in selection_state.visible.iter().enumerate() {
+    let range = wheel_window(selected, selection_state.visible.len());
+    for (i, folder) in selection_state
+        .visible
+        .iter()
+        .enumerate()
+        .skip(range.start)
+        .take(range.len())
+    {
         wheel
             .spawn((
                 SongWheelContent,
@@ -1749,14 +1762,34 @@ fn render_play_history(
 fn respawn_wheel_on_change(
     mut commands: Commands,
     selection_state: Res<SongSelectSelection>,
+    selection: Res<Selection>,
     db: Res<SongDb>,
     assets: Res<AssetServer>,
     theme: Res<ThemeResource>,
     filters: Res<DiscoveryFilters>,
     wheel: Query<Entity, With<SongWheel>>,
     content: Query<Entity, With<SongWheelContent>>,
+    rows: Query<&WheelRow>,
 ) {
-    if !selection_state.is_changed() {
+    let desired = wheel_window(selection.folder, selection_state.visible.len());
+    let (count, first, last) = rows.iter().map(|row| row.index).fold(
+        (0, None, None),
+        |(count, first, last), index| {
+            (
+                count + 1,
+                Some(first.map_or(index, |value: usize| value.min(index))),
+                Some(last.map_or(index, |value: usize| value.max(index))),
+            )
+        },
+    );
+    let rows_match = if desired.is_empty() {
+        count == 0
+    } else {
+        first == Some(desired.start)
+            && last == desired.end.checked_sub(1)
+            && count == desired.len()
+    };
+    if !selection_state.is_changed() && (!selection.is_changed() || rows_match) {
         return;
     }
     let Ok(wheel_entity) = wheel.single() else {
@@ -1767,7 +1800,15 @@ fn respawn_wheel_on_change(
     }
     let t = theme.0;
     commands.entity(wheel_entity).with_children(|w| {
-        spawn_wheel_rows(w, &selection_state, &db, &assets, &t, &filters);
+        spawn_wheel_rows(
+            w,
+            &selection_state,
+            selection.folder,
+            &db,
+            &assets,
+            &t,
+            &filters,
+        );
     });
 }
 
@@ -2401,9 +2442,11 @@ fn search_input(
         match &ev.logical_key {
             Key::Character(s) => {
                 for c in s.chars() {
-                    apply_search_char(&mut selection_state.search_query, c);
+                    if c != '/' {
+                        apply_search_char(&mut selection_state.search_query, c);
+                        changed = true;
+                    }
                 }
-                changed = true;
             }
             Key::Space => {
                 apply_search_char(&mut selection_state.search_query, ' ');
@@ -2426,14 +2469,14 @@ fn render_search(
     query: &str,
     theme: &Theme,
     text_q: &mut Query<(&mut Text, &mut TextColor), With<SearchText>>,
-    box_q: &mut Query<&mut BorderColor, With<SearchBox>>,
+    box_q: &mut Query<(&mut BorderColor, &mut BackgroundColor), With<SearchBox>>,
 ) {
     let active = !query.is_empty();
     for (mut text, mut color) in text_q.iter_mut() {
         *text = Text::new(if active {
             format!("{query}█")
         } else {
-            "type to search…".to_string()
+            "TYPE TO SEARCH  /".to_string()
         });
         color.0 = if active {
             theme.text_primary
@@ -2441,12 +2484,17 @@ fn render_search(
             theme.text_secondary
         };
     }
-    for mut border in box_q.iter_mut() {
+    for (mut border, mut background) in box_q.iter_mut() {
         *border = BorderColor::all(if active {
             theme.accent
         } else {
-            theme.stage_panel_border
+            Color::NONE
         });
+        background.0 = if active {
+            theme.stage_panel_bg
+        } else {
+            Color::NONE
+        };
     }
 }
 
@@ -2458,7 +2506,7 @@ fn render_search_on_change(
     theme: Res<ThemeResource>,
     mut last: Local<Option<String>>,
     mut text_q: Query<(&mut Text, &mut TextColor), With<SearchText>>,
-    mut box_q: Query<&mut BorderColor, With<SearchBox>>,
+    mut box_q: Query<(&mut BorderColor, &mut BackgroundColor), With<SearchBox>>,
 ) {
     if last.as_deref() == Some(selection_state.search_query.as_str()) {
         return;
@@ -2690,6 +2738,16 @@ mod tests {
     use dtx_ui::widget::nav_legend::{PromptSpec, PromptTrigger};
 
     use super::*;
+
+    #[test]
+    fn wheel_window_stays_bounded_near_edges_and_in_large_libraries() {
+        let capacity = VISIBLE_HALF as usize * 2 + 5;
+        assert_eq!(wheel_window(0, 100), 0..capacity.min(100));
+        assert_eq!(wheel_window(99, 100).end, 100);
+        assert!(wheel_window(99, 100).len() <= capacity);
+        assert!(wheel_window(5_000, 10_000).len() <= capacity);
+        assert_eq!(wheel_window(0, 0), 0..0);
+    }
 
     #[test]
     fn nav_context_focus_refines_owned_alternatives_and_preserves_modal() {

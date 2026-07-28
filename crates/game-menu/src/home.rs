@@ -63,7 +63,7 @@ pub struct HomeReadinessRow {
     pub target: SettingsTarget,
 }
 
-#[derive(Resource, Debug, Clone, Default)]
+#[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
 struct HomeReadinessPanel(Vec<HomeReadinessRow>);
 
 /// Build the four non-blocking Home statuses in stable presentation order.
@@ -74,13 +74,29 @@ pub fn home_readiness_rows(
 ) -> Vec<HomeReadinessRow> {
     let kit_ready = readiness.midi_gameplay == dtx_input::MidiGameplay::Ready
         && readiness.throne == dtx_input::ThroneStatus::Ready;
+    let kit_target = match (&readiness.midi_gameplay, &readiness.throne) {
+        (
+            dtx_input::MidiGameplay::Ready,
+            dtx_input::ThroneStatus::Incomplete { missing },
+        ) if missing.contains(&SystemVerb::OpenSystemMenu) =>
+        {
+            SettingsTarget::row(SettingsPage::Kit, "kit.throne.open-system-menu")
+        }
+        _ => SettingsTarget::row(SettingsPage::Kit, "kit.port"),
+    };
     let kit_status = match (&readiness.midi_gameplay, &readiness.throne) {
         (dtx_input::MidiGameplay::Ready, dtx_input::ThroneStatus::Ready) => "Ready",
         (dtx_input::MidiGameplay::NoDevice, _) => "No MIDI device",
         (dtx_input::MidiGameplay::DeviceUnavailable, _) => "Device unavailable",
         (dtx_input::MidiGameplay::NoProfileLanes, _) => "Gameplay lanes unbound — bind pads in MANAGE",
-        (_, dtx_input::ThroneStatus::Incomplete { .. }) => "Throne (kit nav) pads not fully bound",
-        (_, dtx_input::ThroneStatus::NoMidi) => "Throne (kit nav) pads unavailable",
+        (
+            _,
+            dtx_input::ThroneStatus::Incomplete { missing },
+        ) if missing.contains(&SystemVerb::OpenSystemMenu) => {
+            "Pause / System Menu unbound — configure kit controls"
+        }
+        (_, dtx_input::ThroneStatus::Incomplete { .. }) => "Kit navigation controls incomplete",
+        (_, dtx_input::ThroneStatus::NoMidi) => "Kit navigation unavailable",
     };
     vec![
         HomeReadinessRow {
@@ -98,7 +114,7 @@ pub fn home_readiness_rows(
             label: "Kit",
             status: kit_status.into(),
             ready: kit_ready,
-            target: SettingsTarget::row(SettingsPage::Kit, "kit.port"),
+            target: kit_target,
         },
         HomeReadinessRow {
             label: "Latency",
@@ -138,6 +154,12 @@ struct HomeMenuLabel;
 struct HomeReadinessButton(usize);
 
 #[derive(Component)]
+struct HomeReadinessDot(usize);
+
+#[derive(Component)]
+struct HomeReadinessStatus(usize);
+
+#[derive(Component)]
 struct ExitDialogRoot;
 
 #[derive(Component)]
@@ -173,7 +195,13 @@ pub fn plugin(app: &mut App) {
         )
         .add_systems(
             Update,
-            (home_input, execute_home_commands, render_home_state)
+            (
+                refresh_home_readiness_live,
+                sync_home_readiness,
+                home_input,
+                execute_home_commands,
+                render_home_state,
+            )
                 .chain()
                 .after(game_shell::NavRouterSet)
                 .run_if(in_state(AppState::Title)),
@@ -199,10 +227,23 @@ fn refresh_home_readiness(
     song_db: Option<Res<dtx_library::SongDb>>,
     mut panel: ResMut<HomeReadinessPanel>,
 ) {
+    panel.0 = build_home_readiness_panel(
+        cached_readiness.as_deref(),
+        profiles.as_deref(),
+        identity.as_deref(),
+        song_db.as_deref(),
+    );
+}
+
+fn build_home_readiness_panel(
+    cached_readiness: Option<&dtx_input::InputReadiness>,
+    profiles: Option<&dtx_input::ActiveInputProfiles>,
+    identity: Option<&dtx_input::ActiveInputIdentity>,
+    song_db: Option<&dtx_library::SongDb>,
+) -> Vec<HomeReadinessRow> {
     let fallback = dtx_input::InputReadiness::default();
     let assessed = profiles
-        .as_deref()
-        .zip(identity.as_deref())
+        .zip(identity)
         .map(|(profiles, identity)| {
             dtx_input::assess_input_readiness(
                 &profiles.keyboard,
@@ -212,14 +253,39 @@ fn refresh_home_readiness(
         });
     let readiness = assessed
         .as_ref()
-        .or(cached_readiness.as_deref())
+        .or(cached_readiness)
         .unwrap_or(&fallback);
     let config = dtx_config::load(&dtx_config::default_path());
-    panel.0 = home_readiness_rows(
+    home_readiness_rows(
         readiness,
         config.gameplay.input_offset_ms != 0,
-        song_db.as_deref().is_some_and(|db| !db.is_empty()),
+        song_db.is_some_and(|db| !db.is_empty()),
+    )
+}
+
+fn refresh_home_readiness_live(
+    cached_readiness: Option<Res<dtx_input::InputReadiness>>,
+    profiles: Option<Res<dtx_input::ActiveInputProfiles>>,
+    identity: Option<Res<dtx_input::ActiveInputIdentity>>,
+    song_db: Option<Res<dtx_library::SongDb>>,
+    mut panel: ResMut<HomeReadinessPanel>,
+) {
+    let changed = cached_readiness.as_ref().is_some_and(|value| value.is_changed())
+        || profiles.as_ref().is_some_and(|value| value.is_changed())
+        || identity.as_ref().is_some_and(|value| value.is_changed())
+        || song_db.as_ref().is_some_and(|value| value.is_changed());
+    if !changed {
+        return;
+    }
+    let rows = build_home_readiness_panel(
+        cached_readiness.as_deref(),
+        profiles.as_deref(),
+        identity.as_deref(),
+        song_db.as_deref(),
     );
+    if panel.0 != rows {
+        panel.0 = rows;
+    }
 }
 
 fn home_prompt_spec() -> PromptSpec {
@@ -365,6 +431,7 @@ fn spawn_home(mut commands: Commands, theme: Res<ThemeResource>, panel: Res<Home
                         ))
                         .with_children(|link| {
                             link.spawn((
+                                HomeReadinessDot(index),
                                 Node {
                                     width: Val::Px(9.0),
                                     height: Val::Px(9.0),
@@ -373,10 +440,11 @@ fn spawn_home(mut commands: Commands, theme: Res<ThemeResource>, panel: Res<Home
                                 BackgroundColor(if row.ready {
                                     t.clear_green
                                 } else {
-                                    t.select_yellow
+                                    t.text_secondary
                                 }),
                             ));
                             link.spawn((
+                                HomeReadinessStatus(index),
                                 Text::new(format!("{} · {}", row.label, row.status)),
                                 Theme::font(14.0),
                                 dtx_ui::SemanticText(dtx_ui::TypographyRole::Body),
@@ -591,6 +659,42 @@ fn execute_home_commands(
             }
             HomeCommand::Exit => request_transition(&mut requests, AppState::End),
             HomeCommand::None => {}
+        }
+    }
+}
+
+fn sync_home_readiness(
+    panel: Res<HomeReadinessPanel>,
+    theme: Res<ThemeResource>,
+    mut buttons: Query<(&HomeReadinessButton, &mut HomeReadinessRow)>,
+    mut dots: Query<(&HomeReadinessDot, &mut BackgroundColor)>,
+    mut statuses: Query<(&HomeReadinessStatus, &mut Text)>,
+) {
+    if !panel.is_changed() {
+        return;
+    }
+    for (index, mut current) in &mut buttons {
+        if let Some(row) = panel.0.get(index.0)
+            && *current != *row
+        {
+            *current = row.clone();
+        }
+    }
+    for (index, mut color) in &mut dots {
+        if let Some(row) = panel.0.get(index.0) {
+            color.0 = if row.ready {
+                theme.0.clear_green
+            } else {
+                theme.0.text_secondary
+            };
+        }
+    }
+    for (index, mut text) in &mut statuses {
+        if let Some(row) = panel.0.get(index.0) {
+            let value = format!("{} · {}", row.label, row.status);
+            if text.0 != value {
+                *text = Text::new(value);
+            }
         }
     }
 }
@@ -822,6 +926,30 @@ mod tests {
                     "kit.port",
                 )
         }));
+    }
+
+    #[test]
+    fn kit_ready_requires_a_bound_pause_system_menu_without_gating_play() {
+        let readiness = dtx_input::InputReadiness {
+            keyboard_ready: true,
+            midi_gameplay: dtx_input::MidiGameplay::Ready,
+            throne: dtx_input::ThroneStatus::Incomplete {
+                missing: vec![SystemVerb::OpenSystemMenu],
+            },
+        };
+
+        let rows = home_readiness_rows(&readiness, false, true);
+
+        assert_eq!(HomeItem::ALL[0], HomeItem::Play);
+        assert!(!rows[1].ready);
+        assert_eq!(
+            rows[1].status,
+            "Pause / System Menu unbound — configure kit controls"
+        );
+        assert_eq!(
+            rows[1].target,
+            SettingsTarget::row(SettingsPage::Kit, "kit.throne.open-system-menu")
+        );
     }
 
     #[test]

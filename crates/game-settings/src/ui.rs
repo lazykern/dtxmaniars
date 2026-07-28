@@ -1,6 +1,7 @@
 //! Responsive chrome and pointer parity for chart-independent Settings.
 
 use bevy::{ecs::system::SystemParam, prelude::*, ui::UiSystems, window::PrimaryWindow};
+use dtx_config::settings::SettingId;
 use dtx_ui::{
     widget::nav_legend::{
         MouseGesture, PromptAction, PromptBar, PromptBarBundle, PromptBarUpdateSet,
@@ -11,13 +12,14 @@ use dtx_ui::{
 use game_shell::{InputSource, MouseIntent, NavAction, NavRouterSet, SystemVerb};
 
 use crate::{
-    model::{RowAvailability, RowId, SettingsPage, SettingsRow},
+    model::{RowAvailability, RowId, SettingsPage, SettingsRow, SettingsRowSource},
     navigation::{reduce_navigation, SettingsNavEffect},
     state::{SettingsFocus, SettingsState},
     SettingsEntity,
 };
 
 const CATEGORY_SCROLL_BREAKPOINT: f32 = 1280.0;
+const REVEAL_INSET: f32 = 10.0;
 
 /// Width policy for the fixed-order category strip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,6 +176,7 @@ pub fn prompt_spec(focus: SettingsFocus) -> PromptSpec {
                     PromptTrigger::Mouse(MouseGesture::Click),
                 ],
             ),
+            PromptAction::new("Search", [PromptTrigger::Key(KeyCode::Slash)]),
             PromptAction::new("Home", [PromptTrigger::Verb(SystemVerb::Back)]),
         ]),
         SettingsFocus::Rows { .. } => PromptSpec::new(vec![
@@ -191,6 +194,7 @@ pub fn prompt_spec(focus: SettingsFocus) -> PromptSpec {
                     PromptTrigger::Mouse(MouseGesture::Click),
                 ],
             ),
+            PromptAction::new("Search", [PromptTrigger::Key(KeyCode::Slash)]),
             PromptAction::new("Categories", [PromptTrigger::Verb(SystemVerb::Back)]),
         ]),
         SettingsFocus::Edit { .. } => PromptSpec::new(vec![
@@ -550,7 +554,29 @@ fn spawn_page_rows(
         return;
     }
 
+    let mut current_section = None;
     for (index, row) in rows.iter().enumerate() {
+        let section = row_section(state.page, row);
+        if section != current_section {
+            if let Some(label) = section {
+                content.spawn((
+                    Text::new(label),
+                    Theme::font(14.0),
+                    SemanticText(TypographyRole::Label),
+                    TextColor(theme.text_secondary),
+                    Node {
+                        margin: UiRect::new(
+                            Val::Px(2.0),
+                            Val::Px(2.0),
+                            Val::Px(if current_section.is_some() { 14.0 } else { 2.0 }),
+                            Val::Px(2.0),
+                        ),
+                        ..default()
+                    },
+                ));
+            }
+            current_section = section;
+        }
         let disabled = row.availability != RowAvailability::Enabled;
         content
             .spawn((
@@ -613,6 +639,57 @@ fn spawn_page_rows(
                     ));
                 }
             });
+    }
+}
+
+/// Stable in-category grouping. Categories remain the public information
+/// architecture; these headings reduce scan cost without creating another
+/// navigation level.
+fn row_section(page: SettingsPage, row: &SettingsRow) -> Option<&'static str> {
+    let id = row.id.0;
+    match page {
+        SettingsPage::Controls => {
+            if id == "controls.banner" || id.starts_with("controls.profile") {
+                Some("KEYBOARD PROFILE")
+            } else if id.starts_with("controls.lane.") {
+                Some("DRUM LANES")
+            } else if id.starts_with("controls.system.") {
+                Some("MENU & LIVE COMMANDS")
+            } else {
+                Some("BINDING POLICY")
+            }
+        }
+        SettingsPage::Kit => {
+            if id.starts_with("kit.status") || id == "kit.port" {
+                Some("DEVICE")
+            } else if id.starts_with("kit.profile.") {
+                Some("MIDI PROFILE")
+            } else if id == "kit.threshold" || id == "kit.live-hit" {
+                Some("INPUT RESPONSE")
+            } else if id.starts_with("kit.lane.") {
+                Some("DRUM LANES")
+            } else if id.starts_with("kit.system.") {
+                Some("MENU & LIVE COMMANDS")
+            } else if id.starts_with("kit.throne.") {
+                Some("THRONE READINESS")
+            } else {
+                None
+            }
+        }
+        SettingsPage::Gameplay => match row.source {
+            SettingsRowSource::Config(
+                SettingId::ScrollSpeed
+                | SettingId::InputOffset
+                | SettingId::BgmOffset
+                | SettingId::PlaySpeed,
+            ) => Some("TIMING & SPEED"),
+            SettingsRowSource::Config(
+                SettingId::FailMode | SettingId::DamageSeverity | SettingId::Metronome,
+            ) => Some("RUN RULES"),
+            SettingsRowSource::Config(_) => Some("DRUM BEHAVIOR"),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -1334,15 +1411,19 @@ fn suppress_underlay_prompt_during_input_workflow(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sync_focus_markers(
     state: Res<SettingsState>,
+    theme: Option<Res<ThemeResource>>,
     readiness: Option<Res<dtx_input::InputReadiness>>,
     draft: Option<Res<crate::draft::SettingsDraft>>,
     access: Option<Res<crate::session::SettingsAccess>>,
     runtime: crate::pages::PageRuntimeSignals,
+    mut tab_buttons: Query<(&SettingsTabButton, &mut BorderColor)>,
     mut tabs: Query<(&SettingsTabLabel, &mut Text), Without<SettingsRowLabel>>,
     mut rows: Query<(&SettingsRowLabel, &mut Text), Without<SettingsTabLabel>>,
 ) {
+    let theme = theme.as_deref().copied().unwrap_or_default().0;
     let fallback = dtx_input::InputReadiness::default();
     let readiness = readiness.as_deref().unwrap_or(&fallback);
     let page_rows = crate::pages::runtime_rows(
@@ -1357,6 +1438,13 @@ fn sync_focus_markers(
         if text.0 != next {
             text.0 = next;
         }
+    }
+    for (tab, mut border) in &mut tab_buttons {
+        border.set_all(if tab.0 == state.page {
+            theme.accent
+        } else {
+            theme.stage_panel_border
+        });
     }
     for (label, mut text) in &mut rows {
         let Some(row) = page_rows.get(label.index).filter(|row| row.id == label.id) else {
@@ -1567,8 +1655,8 @@ fn reveal_selected_row(
         let row_inv = row_node.inverse_scale_factor();
         let row_height = row_node.size().y * row_inv;
         let row_top = row_transform.translation.y * row_inv - row_height / 2.0;
-        let row_start = scroll.0.y + row_top - viewport_top;
-        let row_end = row_start + row_height;
+        let row_start = scroll.0.y + row_top - viewport_top - REVEAL_INSET;
+        let row_end = row_start + row_height + REVEAL_INSET * 2.0;
         let max_offset =
             (viewport_node.content_size().y - viewport_node.size().y).max(0.0) * viewport_inv;
         let next = reveal_offset(scroll.0.y, viewport_height, row_start, row_end, max_offset);
@@ -1760,10 +1848,13 @@ mod tests {
                 .map(|action| action.text)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(labels(SettingsFocus::Tabs), ["Category", "Open", "Home"]);
+        assert_eq!(
+            labels(SettingsFocus::Tabs),
+            ["Category", "Open", "Search", "Home"]
+        );
         assert_eq!(
             labels(SettingsFocus::Rows { index: 0 }),
-            ["Move", "Open", "Categories"]
+            ["Move", "Open", "Search", "Categories"]
         );
         assert_eq!(
             labels(SettingsFocus::Edit { index: 0 }),

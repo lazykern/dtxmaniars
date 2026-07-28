@@ -80,7 +80,9 @@ impl ScreenFade {
 pub fn plugin(app: &mut App) {
     app.init_resource::<ScreenFade>()
         .add_systems(Startup, spawn_overlay)
-        .add_systems(Update, (tick_overlay, sync_overlay_alpha));
+        // The game-shell transition director is the sole owner of time
+        // advancement. This plugin only presents the shared fade resource.
+        .add_systems(Update, sync_overlay_alpha);
 }
 
 fn spawn_overlay(mut commands: Commands, mut fade: ResMut<ScreenFade>) {
@@ -99,10 +101,6 @@ fn spawn_overlay(mut commands: Commands, mut fade: ResMut<ScreenFade>) {
         ))
         .id();
     fade.overlay = Some(entity);
-}
-
-fn tick_overlay(time: Res<Time>, mut fade: ResMut<ScreenFade>) {
-    let _ = fade.tick(time.delta_secs() * 1000.0);
 }
 
 fn sync_overlay_alpha(

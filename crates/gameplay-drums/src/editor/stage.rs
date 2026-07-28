@@ -1,6 +1,5 @@
 //! Customize stage-transform presets: map ActiveTab → target StageRect.
 
-use super::chrome::{INSPECTOR_WIDTH, LEFT_PANEL_WIDTH};
 use crate::stage_rect::{StageRect, StageTarget};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
@@ -9,9 +8,6 @@ use game_shell::CustomizeTab;
 const TOP_MARGIN: f32 = 24.0;
 /// Breathing room between the chrome and the shrunk stage.
 const GAP: f32 = 16.0;
-/// The left content panel is present on ALL tabs now, so the left chrome is
-/// the left column (tab bar + panel); the inspector reserves the right chrome.
-const LEFT_CHROME: f32 = LEFT_PANEL_WIDTH;
 
 /// Whether the tab shrinks the whole screen into a framed miniature. Only the
 /// Widgets tab does: it needs the true screen edges visible for WYSIWYG anchor
@@ -34,6 +30,7 @@ pub fn preset_rect(
     has_inspector: bool,
     footer_h: f32,
 ) -> StageRect {
+    let left_chrome = super::chrome::left_panel_width(window.x);
     // `FOOTER_HEIGHT` is only the footer's min height: the desc column can
     // wrap and grow it, so callers pass the measured height (floored here).
     let footer_h = footer_h.max(super::chrome::FOOTER_HEIGHT);
@@ -42,19 +39,19 @@ pub fn preset_rect(
         // (e.g. the Lanes pads at the playfield bottom) extends under the
         // footer chrome.
         return StageRect {
-            origin: Vec2::new(LEFT_CHROME / 2.0, 0.0),
+            origin: Vec2::new(left_chrome / 2.0, 0.0),
             size: Vec2::new(window.x, (window.y - footer_h).max(1.0)),
         };
     }
     let right = if has_inspector {
-        INSPECTOR_WIDTH + GAP
+        super::chrome::inspector_width(window.x) + GAP
     } else {
         0.0
     };
     StageRect {
-        origin: Vec2::new(LEFT_CHROME + GAP, TOP_MARGIN),
+        origin: Vec2::new(left_chrome + GAP, TOP_MARGIN),
         size: Vec2::new(
-            (window.x - LEFT_CHROME - 2.0 * GAP - right).max(1.0),
+            (window.x - left_chrome - 2.0 * GAP - right).max(1.0),
             (window.y - TOP_MARGIN - footer_h).max(1.0),
         ),
     }
@@ -277,5 +274,13 @@ mod tests {
             r.size,
             Vec2::new(1600.0 - 480.0 - 32.0 - (240.0 + 16.0), 900.0 - 24.0 - 48.0)
         );
+    }
+
+    #[test]
+    fn widget_preview_keeps_usable_width_at_supported_minimum() {
+        let r = preset_rect(CustomizeTab::Widgets, Vec2::new(1024.0, 720.0), true, 48.0);
+        assert_eq!(r.origin.x, 360.0 + 16.0);
+        assert_eq!(r.size.x, 1024.0 - 360.0 - 32.0 - (200.0 + 16.0));
+        assert!(r.size.x >= 400.0);
     }
 }

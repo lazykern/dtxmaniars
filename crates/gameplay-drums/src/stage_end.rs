@@ -106,7 +106,7 @@ fn spawn_clear_banner(
 ) {
     outcome.cleared = true;
     let theme = Theme::default();
-    spawn_banner(commands, timer, "STAGE CLEAR", theme.accent);
+    spawn_banner(commands, timer, "STAGE CLEAR", theme.clear_green);
 }
 
 fn spawn_failed_banner(

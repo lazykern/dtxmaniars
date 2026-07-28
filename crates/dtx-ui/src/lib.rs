@@ -148,7 +148,11 @@ pub fn plugin(app: &mut App) {
 }
 
 fn age_notifications(time: Res<Time>, mut notifications: ResMut<NotificationQueue>) {
-    notifications.tick(time.delta().as_millis().try_into().unwrap_or(u64::MAX));
+    let delta_ms = time.delta().as_millis().try_into().unwrap_or(u64::MAX);
+    let changed = notifications.bypass_change_detection().tick(delta_ms);
+    if changed {
+        notifications.set_changed();
+    }
 }
 
 fn enqueue_startup_config_warning(
@@ -162,16 +166,20 @@ fn enqueue_startup_config_warning(
 
 fn present_notifications(
     notifications: Res<NotificationQueue>,
+    theme: Res<ThemeResource>,
     typography: Res<Typography>,
     policy: Res<AccessibilityPolicy>,
     mut commands: Commands,
     visible: Query<Entity, With<widget::notification::GlobalNotificationRoot>>,
 ) {
+    if !notifications.is_changed() {
+        return;
+    }
     for entity in &visible {
         commands.entity(entity).despawn();
     }
 
-    let theme = Theme::default();
+    let theme = theme.0;
     for (index, notification) in notifications.iter().enumerate() {
         let accent = match notification.tone {
             NotificationTone::Info => theme.accent,

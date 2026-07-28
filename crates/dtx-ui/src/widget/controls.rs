@@ -3,7 +3,11 @@
 //! marker, then watches Changed<ControlValue>/<ControlBool>/<AnchorChoice>.
 //! `ControlsPlugin` drives interaction → value updates + visuals.
 
-use bevy::prelude::*;
+use accesskit::{Action, ActionData, Node as AccessNode, Role, Toggled};
+use bevy::{
+    a11y::{AccessibilityNode, ActionRequest},
+    prelude::*,
+};
 
 use crate::theme::Theme;
 
@@ -17,9 +21,13 @@ pub struct ControlBool(pub bool);
 
 #[derive(Component, Debug, Clone, Copy)]
 pub struct Slider {
+    pub label: &'static str,
     pub min: f32,
     pub max: f32,
 }
+
+#[derive(Component)]
+struct SliderTrack;
 
 /// Slider child: filled track portion.
 #[derive(Component)]
@@ -27,6 +35,7 @@ pub struct SliderFill;
 
 #[derive(Component, Debug, Clone, Copy)]
 pub struct Stepper {
+    pub label: &'static str,
     pub step: f32,
     pub min: f32,
     pub max: f32,
@@ -49,6 +58,9 @@ pub struct Toggle;
 #[derive(Component)]
 pub struct ToggleKnob;
 
+#[derive(Component)]
+struct ToggleTrack;
+
 /// Currently dragged slider (one at a time).
 #[derive(Resource, Debug, Default)]
 pub struct ActiveSlider(pub Option<Entity>);
@@ -57,9 +69,12 @@ pub struct ControlsPlugin;
 
 impl Plugin for ControlsPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<ActiveSlider>().add_systems(
+        app.init_resource::<ActiveSlider>()
+            .add_message::<ActionRequest>()
+            .add_systems(
             Update,
             (
+                drive_accessibility_actions,
                 drive_sliders,
                 drive_steppers,
                 drive_toggles,
@@ -82,25 +97,44 @@ pub fn spawn_slider(
     spec: Slider,
     value: f32,
 ) -> Entity {
+    let mut accessible = AccessNode::new(Role::Slider);
+    accessible.set_label(spec.label);
+    accessible.set_numeric_value(value.into());
+    accessible.set_min_numeric_value(spec.min.into());
+    accessible.set_max_numeric_value(spec.max.into());
+    accessible.add_action(Action::Decrement);
+    accessible.add_action(Action::Increment);
+    accessible.add_action(Action::SetValue);
     p.spawn((
         spec,
         ControlValue(value),
         Button,
+        AccessibilityNode(accessible),
         Node {
             width: Val::Px(SLIDER_WIDTH),
-            height: Val::Px(SLIDER_HEIGHT),
-            padding: UiRect::all(Val::Px(2.0)),
+            height: Val::Px(44.0),
+            align_items: AlignItems::Center,
             ..default()
         },
-        BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.08)),
+        BackgroundColor(Color::NONE),
         children![(
-            SliderFill,
+            SliderTrack,
             Node {
-                width: Val::Percent(50.0),
-                height: Val::Percent(100.0),
+                width: Val::Percent(100.0),
+                height: Val::Px(SLIDER_HEIGHT),
+                padding: UiRect::all(Val::Px(2.0)),
                 ..default()
             },
-            BackgroundColor(theme.accent),
+            BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.12)),
+            children![(
+                SliderFill,
+                Node {
+                    width: Val::Percent(50.0),
+                    height: Val::Percent(100.0),
+                    ..default()
+                },
+                BackgroundColor(theme.accent),
+            )]
         )],
     ))
     .id()
@@ -113,6 +147,12 @@ pub fn spawn_stepper(
     spec: Stepper,
     value: f32,
 ) -> Entity {
+    let mut decrease = AccessNode::new(Role::Button);
+    decrease.set_label(format!("Decrease {}", spec.label));
+    decrease.add_action(Action::Click);
+    let mut increase = AccessNode::new(Role::Button);
+    increase.set_label(format!("Increase {}", spec.label));
+    increase.add_action(Action::Click);
     p.spawn((
         spec,
         ControlValue(value),
@@ -126,15 +166,19 @@ pub fn spawn_stepper(
             (
                 StepperBtn(-1),
                 Button,
+                AccessibilityNode(decrease),
                 Node {
-                    padding: UiRect::axes(Val::Px(6.0), Val::Px(1.0)),
+                    min_width: Val::Px(44.0),
+                    min_height: Val::Px(44.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
                     ..default()
                 },
                 BackgroundColor(Color::srgb(0.14, 0.14, 0.18)),
                 children![(
                     Text::new("-"),
-                    Theme::font(12.0),
-                    crate::AccessibleText,
+                    Theme::font(16.0),
+                    crate::SemanticText(crate::TypographyRole::Label),
                     TextColor(theme.text_primary)
                 )],
             ),
@@ -152,15 +196,19 @@ pub fn spawn_stepper(
             (
                 StepperBtn(1),
                 Button,
+                AccessibilityNode(increase),
                 Node {
-                    padding: UiRect::axes(Val::Px(6.0), Val::Px(1.0)),
+                    min_width: Val::Px(44.0),
+                    min_height: Val::Px(44.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
                     ..default()
                 },
                 BackgroundColor(Color::srgb(0.14, 0.14, 0.18)),
                 children![(
                     Text::new("+"),
-                    Theme::font(12.0),
-                    crate::AccessibleText,
+                    Theme::font(16.0),
+                    crate::SemanticText(crate::TypographyRole::Label),
                     TextColor(theme.text_primary)
                 )],
             ),
@@ -170,26 +218,47 @@ pub fn spawn_stepper(
 }
 
 /// Spawn a toggle. Returns the toggle entity.
-pub fn spawn_toggle(p: &mut ChildSpawnerCommands, theme: &Theme, value: bool) -> Entity {
+pub fn spawn_toggle(
+    p: &mut ChildSpawnerCommands,
+    theme: &Theme,
+    label: &'static str,
+    value: bool,
+) -> Entity {
+    let mut accessible = AccessNode::new(Role::Switch);
+    accessible.set_label(label);
+    accessible.set_toggled(if value { Toggled::True } else { Toggled::False });
+    accessible.add_action(Action::Click);
     p.spawn((
         Toggle,
         ControlBool(value),
         Button,
+        AccessibilityNode(accessible),
         Node {
-            width: Val::Px(30.0),
-            height: Val::Px(16.0),
-            padding: UiRect::all(Val::Px(2.0)),
+            width: Val::Px(44.0),
+            height: Val::Px(44.0),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
             ..default()
         },
-        BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.08)),
+        BackgroundColor(Color::NONE),
         children![(
-            ToggleKnob,
+            ToggleTrack,
             Node {
-                width: Val::Px(12.0),
-                height: Val::Px(12.0),
+                width: Val::Px(30.0),
+                height: Val::Px(16.0),
+                padding: UiRect::all(Val::Px(2.0)),
                 ..default()
             },
-            BackgroundColor(theme.accent),
+            BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.12)),
+            children![(
+                ToggleKnob,
+                Node {
+                    width: Val::Px(12.0),
+                    height: Val::Px(12.0),
+                    ..default()
+                },
+                BackgroundColor(theme.accent),
+            )]
         )],
     ))
     .id()
@@ -214,6 +283,55 @@ pub fn slider_value_at(
 pub fn stepper_next(value: f32, dir: i8, step: f32, big: bool, min: f32, max: f32) -> f32 {
     let s = if big { step * 10.0 } else { step };
     (value + s * dir as f32).clamp(min, max)
+}
+
+#[allow(clippy::type_complexity)]
+fn drive_accessibility_actions(
+    mut requests: MessageReader<ActionRequest>,
+    mut controls: ParamSet<(
+        Query<(&Slider, &mut ControlValue)>,
+        Query<(&StepperBtn, &ChildOf)>,
+        Query<(&Stepper, &mut ControlValue)>,
+        Query<&mut ControlBool, With<Toggle>>,
+    )>,
+) {
+    for request in requests.read() {
+        let target = Entity::from_bits(request.target_node.0);
+        if let Ok((spec, mut value)) = controls.p0().get_mut(target) {
+            let step = (spec.max - spec.min) / 20.0;
+            let next = match (&request.action, request.data.as_ref()) {
+                (Action::Decrement, _) => Some(value.0 - step),
+                (Action::Increment, _) => Some(value.0 + step),
+                (Action::SetValue, Some(ActionData::NumericValue(next))) => Some(*next as f32),
+                _ => None,
+            };
+            if let Some(next) = next {
+                value.0 = next.clamp(spec.min, spec.max);
+            }
+            continue;
+        }
+
+        let stepper_button = controls
+            .p1()
+            .get(target)
+            .ok()
+            .map(|(button, parent)| (button.0, parent.parent()));
+        if let Some((direction, parent)) = stepper_button {
+            if request.action == Action::Click {
+                if let Ok((spec, mut value)) = controls.p2().get_mut(parent) {
+                    value.0 =
+                        stepper_next(value.0, direction, spec.step, false, spec.min, spec.max);
+                    continue;
+                }
+            }
+        }
+
+        if request.action == Action::Click {
+            if let Ok(mut value) = controls.p3().get_mut(target) {
+                value.0 = !value.0;
+            }
+        }
+    }
 }
 
 fn drive_sliders(
@@ -284,14 +402,25 @@ fn drive_toggles(
 }
 
 fn paint_slider_fill(
-    sliders: Query<(&Slider, &ControlValue, &Children), Changed<ControlValue>>,
+    mut sliders: Query<
+        (&Slider, &ControlValue, &Children, &mut AccessibilityNode),
+        Changed<ControlValue>,
+    >,
+    tracks: Query<&Children, With<SliderTrack>>,
     mut fills: Query<&mut Node, With<SliderFill>>,
 ) {
-    for (spec, value, children) in &sliders {
+    for (spec, value, children, mut accessible) in &mut sliders {
+        accessible.set_role(Role::Slider);
+        accessible.set_label(spec.label);
+        accessible.set_numeric_value(value.0.into());
         let frac = ((value.0 - spec.min) / (spec.max - spec.min)).clamp(0.0, 1.0);
-        for child in children.iter() {
-            if let Ok(mut node) = fills.get_mut(child) {
-                node.width = Val::Percent(frac * 100.0);
+        for track in children.iter() {
+            if let Ok(track_children) = tracks.get(track) {
+                for child in track_children.iter() {
+                    if let Ok(mut node) = fills.get_mut(child) {
+                        node.width = Val::Percent(frac * 100.0);
+                    }
+                }
             }
         }
     }
@@ -312,22 +441,34 @@ fn paint_stepper_labels(
 
 #[allow(clippy::type_complexity)]
 fn paint_toggles(
-    toggles: Query<(&ControlBool, &Children), (With<Toggle>, Changed<ControlBool>)>,
+    theme: Option<Res<crate::ThemeResource>>,
+    mut toggles: Query<
+        (&ControlBool, &Children, &mut AccessibilityNode),
+        (With<Toggle>, Changed<ControlBool>),
+    >,
+    tracks: Query<&Children, With<ToggleTrack>>,
     mut knobs: Query<(&mut Node, &mut BackgroundColor), With<ToggleKnob>>,
 ) {
-    for (v, children) in &toggles {
-        for child in children.iter() {
-            if let Ok((mut node, mut bg)) = knobs.get_mut(child) {
-                node.margin = if v.0 {
-                    UiRect::left(Val::Px(14.0))
-                } else {
-                    UiRect::left(Val::Px(0.0))
-                };
-                bg.0 = if v.0 {
-                    Color::srgb(0.0, 0.831, 0.667)
-                } else {
-                    Color::srgba(1.0, 1.0, 1.0, 0.3)
-                };
+    let theme = theme.as_deref().copied().unwrap_or_default().0;
+    for (v, children, mut accessible) in &mut toggles {
+        accessible.set_role(Role::Switch);
+        accessible.set_toggled(if v.0 { Toggled::True } else { Toggled::False });
+        for track in children.iter() {
+            if let Ok(track_children) = tracks.get(track) {
+                for child in track_children.iter() {
+                    if let Ok((mut node, mut bg)) = knobs.get_mut(child) {
+                        node.margin = if v.0 {
+                            UiRect::left(Val::Px(14.0))
+                        } else {
+                            UiRect::left(Val::Px(0.0))
+                        };
+                        bg.0 = if v.0 {
+                            theme.clear_green
+                        } else {
+                            Color::srgba(1.0, 1.0, 1.0, 0.3)
+                        };
+                    }
+                }
             }
         }
     }
@@ -350,5 +491,46 @@ mod tests {
         assert_eq!(stepper_next(5.0, 1, 1.0, false, 0.0, 10.0), 6.0);
         assert_eq!(stepper_next(5.0, 1, 1.0, true, 0.0, 10.0), 10.0); // 5+10 clamped
         assert_eq!(stepper_next(0.5, -1, 1.0, false, 0.0, 10.0), 0.0);
+    }
+
+    #[test]
+    fn accessibility_actions_operate_slider_and_toggle_values() {
+        let mut app = App::new();
+        app.add_message::<ActionRequest>()
+            .add_systems(Update, drive_accessibility_actions);
+        let slider = app
+            .world_mut()
+            .spawn((
+                Slider {
+                    label: "Scale",
+                    min: 0.0,
+                    max: 100.0,
+                },
+                ControlValue(50.0),
+            ))
+            .id();
+        let toggle = app
+            .world_mut()
+            .spawn((Toggle, ControlBool(false)))
+            .id();
+        app.world_mut()
+            .write_message(ActionRequest(accesskit::ActionRequest {
+                action: Action::Increment,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: accesskit::NodeId(slider.to_bits()),
+                data: None,
+            }));
+        app.world_mut()
+            .write_message(ActionRequest(accesskit::ActionRequest {
+                action: Action::Click,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: accesskit::NodeId(toggle.to_bits()),
+                data: None,
+            }));
+
+        app.update();
+
+        assert_eq!(app.world().get::<ControlValue>(slider), Some(&ControlValue(55.0)));
+        assert_eq!(app.world().get::<ControlBool>(toggle), Some(&ControlBool(true)));
     }
 }

@@ -267,6 +267,7 @@ fn raw_keyboard_input(
                 stack.top(),
                 Some(NavContext::SettingsTabs | NavContext::SettingsRows)
             ) && !dirty.as_deref().is_some_and(|modal| modal.open);
+            let slash_shortcut = matches!(&event.logical_key, Key::Character(value) if value == "/");
             let printable = match &event.logical_key {
                 Key::Character(value) => value.chars().any(|character| !character.is_control()),
                 Key::Space => true,
@@ -276,6 +277,9 @@ fn raw_keyboard_input(
                 continue;
             }
             open_search(&mut search, &mut stack, &mut raw);
+            if slash_shortcut {
+                continue;
+            }
         }
         if !search_owns_modal(&search, &stack, dirty.as_deref()) {
             continue;
@@ -489,7 +493,26 @@ fn spawn_search_contents(
         ));
         return;
     }
-    for (index, entry) in ranked.into_iter().enumerate() {
+    let window = search_result_window(state.selected, ranked.len());
+    if ranked.len() > SEARCH_RESULT_WINDOW {
+        parent.spawn((
+            Text::new(format!(
+                "Showing {}–{} of {} · keep typing to narrow results",
+                window.start + 1,
+                window.end,
+                ranked.len()
+            )),
+            Theme::font(14.0),
+            SemanticText(TypographyRole::Hint),
+            TextColor(theme.text_secondary),
+        ));
+    }
+    for (index, entry) in ranked
+        .into_iter()
+        .enumerate()
+        .skip(window.start)
+        .take(window.len())
+    {
         parent.spawn((
             Button,
             SearchResultButton(index),
@@ -512,6 +535,16 @@ fn spawn_search_contents(
             }),
         ));
     }
+}
+
+const SEARCH_RESULT_WINDOW: usize = 6;
+
+fn search_result_window(selected: usize, len: usize) -> std::ops::Range<usize> {
+    let capacity = SEARCH_RESULT_WINDOW.min(len);
+    let start = selected
+        .saturating_sub(capacity / 2)
+        .min(len.saturating_sub(capacity));
+    start..start + capacity
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -694,6 +727,16 @@ mod tests {
     use crate::model::{RowId, SettingsPage, SettingsTarget};
 
     use super::*;
+
+    #[test]
+    fn result_window_caps_empty_search_and_keeps_selection_visible() {
+        assert_eq!(search_result_window(0, 132), 0..SEARCH_RESULT_WINDOW);
+        let middle = search_result_window(70, 132);
+        assert!(middle.contains(&70));
+        assert_eq!(middle.len(), SEARCH_RESULT_WINDOW);
+        assert_eq!(search_result_window(131, 132).end, 132);
+        assert_eq!(search_result_window(0, 0), 0..0);
+    }
 
     #[derive(Resource, Default)]
     struct UnderlyingFallthroughs(usize);

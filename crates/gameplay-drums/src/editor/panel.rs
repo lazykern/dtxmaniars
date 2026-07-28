@@ -4,6 +4,7 @@
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
 use dtx_layout::{Anchor9, WidgetKind, MAX_WIDGET_SCALE, MIN_WIDGET_SCALE};
 use dtx_ui::widget::controls::{self, ControlBool, ControlValue, Slider, Stepper};
 
@@ -155,10 +156,31 @@ pub fn plugin(app: &mut App) {
             )
                 .run_if(super::editor_open),
             mark_chrome_text_accessible,
+            sync_panel_widths,
         )
             .run_if(in_state(game_shell::AppState::Performance)),
     )
     .add_systems(OnExit(game_shell::AppState::Performance), despawn_panel);
+}
+
+fn sync_panel_widths(
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut left: Query<&mut Node, (With<LeftContentRoot>, Without<RightInspectorRoot>)>,
+    mut right: Query<&mut Node, (With<RightInspectorRoot>, Without<LeftContentRoot>)>,
+) {
+    let Ok(window) = windows.single() else { return };
+    let left_width = Val::Px(super::chrome::left_panel_width(window.width()));
+    let right_width = Val::Px(super::chrome::inspector_width(window.width()));
+    for mut node in &mut left {
+        if node.width != left_width {
+            node.width = left_width;
+        }
+    }
+    for mut node in &mut right {
+        if node.width != right_width {
+            node.width = right_width;
+        }
+    }
 }
 
 /// Editor chrome text must respond to the accessibility Text Scale. The chrome
@@ -564,6 +586,7 @@ fn rebuild_right_inspector(
                 p,
                 &t,
                 Stepper {
+                    label: "Widget offset X",
                     step: 1.0,
                     min: -2000.0,
                     max: 2000.0,
@@ -578,6 +601,7 @@ fn rebuild_right_inspector(
                 p,
                 &t,
                 Stepper {
+                    label: "Widget offset Y",
                     step: 1.0,
                     min: -2000.0,
                     max: 2000.0,
@@ -592,6 +616,7 @@ fn rebuild_right_inspector(
                 p,
                 &t,
                 Slider {
+                    label: "Widget scale",
                     min: MIN_WIDGET_SCALE,
                     max: MAX_WIDGET_SCALE,
                 },
@@ -604,6 +629,7 @@ fn rebuild_right_inspector(
                 p,
                 &t,
                 Stepper {
+                    label: "Widget layer order",
                     step: 1.0,
                     min: -100.0,
                     max: 100.0,
@@ -614,11 +640,16 @@ fn rebuild_right_inspector(
             p.commands_mut().entity(e).insert(PanelField::Z);
         });
         row(p, &t, "show in play", |p| {
-            let e = controls::spawn_toggle(p, &t, inst.visible_play);
+            let e = controls::spawn_toggle(p, &t, "Show widget in play", inst.visible_play);
             p.commands_mut().entity(e).insert(PanelField::VisiblePlay);
         });
         row(p, &t, "show in practice", |p| {
-            let e = controls::spawn_toggle(p, &t, inst.visible_practice);
+            let e = controls::spawn_toggle(
+                p,
+                &t,
+                "Show widget in practice",
+                inst.visible_practice,
+            );
             p.commands_mut()
                 .entity(e)
                 .insert(PanelField::VisiblePractice);
@@ -748,7 +779,16 @@ fn spawn_settings_block(
                 .with_children(|c| match item.kind {
                     SettingKind::Slider { min, max, .. } => {
                         let e =
-                            controls::spawn_slider(c, t, Slider { min, max }, (item.raw)(&draft.0));
+                            controls::spawn_slider(
+                                c,
+                                t,
+                                Slider {
+                                    label: item.label,
+                                    min,
+                                    max,
+                                },
+                                (item.raw)(&draft.0),
+                            );
                         c.commands_mut().entity(e).insert(SettingSlider(i));
                         c.spawn((
                             SettingValueText(i),

@@ -2,6 +2,7 @@
 //! while open.
 
 use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
 use dtx_layout::WidgetKind;
 
 use super::drag::Selection;
@@ -24,6 +25,7 @@ pub fn plugin(app: &mut App) {
         Update,
         (
             spawn_ui_on_open.run_if(ui_needs_respawn),
+            sync_tab_bar_width,
             (handle_buttons, highlight_selection).run_if(super::editor_open),
             // Tab clicks are suppressed while a profile dialog is open, so the
             // active tab can't change underneath it (same gate as capture/
@@ -48,6 +50,19 @@ pub fn plugin(app: &mut App) {
             .run_if(in_state(game_shell::AppState::Performance)),
     )
     .add_systems(OnExit(game_shell::AppState::Performance), despawn_editor_ui);
+}
+
+fn sync_tab_bar_width(
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut roots: Query<&mut Node, With<EditorUiRoot>>,
+) {
+    let Ok(window) = windows.single() else { return };
+    let width = Val::Px(super::chrome::left_panel_width(window.width()));
+    for mut node in &mut roots {
+        if node.width != width {
+            node.width = width;
+        }
+    }
 }
 
 /// Despawn the tab bar when leaving Performance (covers the song-ended-mid-edit

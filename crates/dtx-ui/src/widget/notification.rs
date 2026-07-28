@@ -103,12 +103,16 @@ impl NotificationQueue {
         self.entries.push_back(notification.into());
     }
 
-    pub fn tick(&mut self, delta_ms: u64) {
+    /// Advance notification lifetimes. Returns true only when the visible
+    /// queue changes, so presentation does not rebuild every frame.
+    pub fn tick(&mut self, delta_ms: u64) -> bool {
+        let before = self.entries.len();
         for entry in &mut self.entries {
             entry.age_ms = entry.age_ms.saturating_add(delta_ms);
         }
         self.entries
             .retain(|entry| entry.age_ms < entry.lifetime_ms);
+        self.entries.len() != before
     }
 
     pub fn len(&self) -> usize {
@@ -134,5 +138,14 @@ mod tests {
         }
         assert_eq!(queue.len(), 4);
         assert!(Notification::error("save failed").lifetime_ms() >= 5_000);
+    }
+
+    #[test]
+    fn ticking_only_invalidates_presentation_when_an_entry_expires() {
+        let mut queue = NotificationQueue::with_capacity(4);
+        queue.push(Notification::info("scan complete"));
+        assert!(!queue.tick(1_000));
+        assert!(queue.tick(3_000));
+        assert!(queue.is_empty());
     }
 }

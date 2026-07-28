@@ -28,6 +28,30 @@ pub struct LibraryDiagnostic {
     pub detail: String,
 }
 
+fn diagnostic_kind_label(kind: &ScanProblemKind) -> &'static str {
+    match kind {
+        ScanProblemKind::Open => "File could not be opened",
+        ScanProblemKind::Parse => "Chart syntax",
+        ScanProblemKind::ParserWarning => "Chart warning",
+        ScanProblemKind::MissingPreview => "Preview missing",
+        ScanProblemKind::UnsupportedPreview => "Preview format unsupported",
+        ScanProblemKind::RejectedFormat => "Chart format unsupported",
+    }
+}
+
+fn player_diagnostic(diagnostic: &LibraryDiagnostic, root: &std::path::Path) -> String {
+    let location_path = std::path::Path::new(&diagnostic.location);
+    let location = location_path
+        .strip_prefix(root)
+        .unwrap_or(location_path)
+        .display();
+    format!(
+        "{location}: {} — {}",
+        diagnostic_kind_label(&diagnostic.kind),
+        diagnostic.detail
+    )
+}
+
 /// Player-facing snapshot of the latest completed library scan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibraryStatus {
@@ -108,13 +132,18 @@ pub fn rows(db: Option<&SongDb>, state: &LibraryPageState) -> Vec<SettingsRow> {
     let mut details = status
         .diagnostics
         .iter()
-        .map(|diagnostic| {
-            format!(
-                "{} — {:?} — {}",
-                diagnostic.location, diagnostic.kind, diagnostic.detail
-            )
-        })
+        .map(|diagnostic| player_diagnostic(diagnostic, &status.root))
         .collect::<Vec<_>>();
+    if !details.is_empty() {
+        details.insert(
+            0,
+            format!(
+                "{} chart issue{} found. Fix the affected files, then rescan.",
+                details.len(),
+                if details.len() == 1 { "" } else { "s" }
+            ),
+        );
+    }
     if let Some(error) = &state.last_error {
         details.push(error.clone());
     }
@@ -310,10 +339,10 @@ mod tests {
         );
         assert!(rows[1]
             .description
-            .contains("/music/no-line.dtx — Open — permission denied"));
+            .contains("no-line.dtx: File could not be opened — permission denied"));
         assert!(rows[1]
             .description
-            .contains("/music/line.dtx:4 — ParserWarning — unknown tag"));
+            .contains("line.dtx:4: Chart warning — unknown tag"));
     }
 
     #[test]

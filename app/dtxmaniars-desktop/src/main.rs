@@ -3,7 +3,9 @@
 use bevy::log::LogPlugin;
 use bevy::prelude::*;
 use bevy::window::PresentMode;
-use bevy::window::{MonitorSelection, Window, WindowMode, WindowPlugin};
+use bevy::window::{
+    MonitorSelection, Window, WindowMode, WindowPlugin, WindowResizeConstraints,
+};
 use dtx_assets::DtxAssetsPlugin;
 use dtx_input::InputPlugin as DtxInputPlugin;
 use dtx_library::SongDbPlugin;
@@ -53,6 +55,15 @@ fn main() {
                         (1280u32, 720u32).into()
                     } else {
                         (1280u32, REF_HEIGHT as u32).into()
+                    },
+                    // Product UX contract: below this logical size the
+                    // five-card preflight and chart-backed editor cannot keep
+                    // their player-facing controls readable. DPI scaling is
+                    // handled by winit/Bevy above this logical floor.
+                    resize_constraints: WindowResizeConstraints {
+                        min_width: 1024.0,
+                        min_height: 720.0,
+                        ..default()
                     },
                     present_mode: if config_report.config.system.vsync {
                         PresentMode::AutoVsync

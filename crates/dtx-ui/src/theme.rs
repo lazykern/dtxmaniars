@@ -40,12 +40,14 @@ pub struct Theme {
 impl Default for Theme {
     fn default() -> Self {
         Self {
-            bg_top: Color::srgb(0.102, 0.102, 0.180),    // #1a1a2e
-            bg_bottom: Color::srgb(0.086, 0.129, 0.243), // #16213e
-            panel_bg: Color::srgba(1.0, 1.0, 1.0, 0.04),
-            accent: Color::srgb(0.0, 0.831, 0.667), // cyan accent
+            // Performance Console: black surfaces recede, amber is the one
+            // interaction cursor, and teal is reserved for healthy state.
+            bg_top: Color::srgb(0.020, 0.020, 0.020),    // #050505
+            bg_bottom: Color::srgb(0.051, 0.059, 0.071), // #0d0f12
+            panel_bg: Color::srgba(0.090, 0.102, 0.125, 0.92), // #171a20eb
+            accent: Color::srgb(1.0, 0.68, 0.1), // #ffad1a focus amber
             text_primary: Color::srgb(1.0, 1.0, 1.0),
-            text_secondary: Color::srgba(1.0, 1.0, 1.0, 0.5),
+            text_secondary: Color::srgb(0.722, 0.741, 0.780), // #b8bdc7
             judgment_perfect: Color::srgb(1.0, 0.843, 0.0), // gold
             judgment_great: Color::srgb(0.298, 0.851, 0.392),
             judgment_good: Color::srgb(0.392, 0.584, 0.929),
@@ -53,12 +55,12 @@ impl Default for Theme {
             judgment_miss: Color::srgb(0.937, 0.267, 0.267),
             gauge_fill: Color::srgb(0.298, 0.851, 0.392),
             gauge_track: Color::srgba(0.0, 0.0, 0.0, 0.5),
-            selection_highlight: Color::srgba(0.0, 0.831, 0.667, 0.15),
+            selection_highlight: Color::srgba(1.0, 0.68, 0.1, 0.16),
             stage_bg: Color::srgb(0.02, 0.02, 0.02), // #050505
             stage_panel_bg: Color::srgba(0.051, 0.051, 0.051, 0.93), // #0d0d0dee
             stage_panel_border: Color::srgb(0.267, 0.267, 0.267), // #444444
             select_yellow: Color::srgb(1.0, 0.68, 0.1), // #ffad1a amber (UI utility; distinct from judgment gold)
-            clear_green: Color::srgb(0.0, 0.8, 0.533), // #00cc88
+            clear_green: Color::srgb(0.0, 0.831, 0.667), // #00d4aa status teal
             skill_bar_fill: Color::srgb(1.0, 0.8, 0.0),
         }
     }

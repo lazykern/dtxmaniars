@@ -25,6 +25,7 @@ use dtx_audio::BgmHandle;
 use dtx_bga::{ActiveChartRes, BgaPlayer};
 use dtx_core::{Chart, ParseReport, resolve_bgm_path};
 use dtx_ui::motion::EnterChoreo;
+use dtx_ui::widget::nav_legend::{PromptAction, PromptBarBundle, PromptSpec, PromptTrigger};
 use dtx_ui::widget::stage_background::spawn_stage_background;
 use dtx_ui::widget::stage_panel::panel;
 use dtx_ui::{Theme, ThemeResource};
@@ -768,12 +769,9 @@ fn spawn_loading(
                         TextColor(t.text_secondary),
                         LoadingStatusText,
                     ));
-                    col.spawn((
-                        Text::new("Esc / SD — cancel"),
-                        Theme::font(12.0),
-                        dtx_ui::SemanticText(dtx_ui::TypographyRole::Hint),
-                        TextColor(t.text_secondary),
-                    ));
+                    col.spawn(PromptBarBundle::new(PromptSpec::new(vec![
+                        PromptAction::new("Cancel", [PromptTrigger::Verb(SystemVerb::Back)]),
+                    ])));
                 });
             });
         });

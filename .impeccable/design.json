@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-07-28T02:40:00Z",
+  "title": "Design System: DTXManiaRS",
+  "extensions": {
+    "colorMeta": {
+      "stage-black": { "role": "neutral", "displayName": "Stage Black", "canonical": "#050505" },
+      "surface-black": { "role": "neutral", "displayName": "Surface Black", "canonical": "#0d0f12" },
+      "focus-amber": { "role": "primary", "displayName": "Focus Amber", "canonical": "#ffad1a" },
+      "status-teal": { "role": "secondary", "displayName": "Status Teal", "canonical": "#00d4aa" }
+    },
+    "motion": [
+      { "name": "screen-transition", "value": "300ms OutQuint", "purpose": "Product-owned screen changes." },
+      { "name": "reduced-transition", "value": "120ms opacity", "purpose": "Reduced Motion screen changes." }
+    ],
+    "breakpoints": [
+      { "name": "minimum", "value": "1024x720 logical pixels" },
+      { "name": "reference", "value": "1280x720 logical pixels" }
+    ]
+  },
+  "components": [],
+  "narrative": {
+    "northStar": "The Performance Console",
+    "overview": "Dark stage equipment recedes while amber identifies interaction and teal confirms healthy operation.",
+    "keyCharacteristics": ["stage-black foundation", "amber focus", "teal status", "distance-readable type", "instrument geometry"],
+    "rules": [
+      { "name": "The One Cursor Rule", "body": "Amber identifies focus; teal identifies healthy state.", "section": "colors" }
+    ],
+    "dos": ["Keep the next action obvious from kit-throne distance.", "Show effective configured bindings."],
+    "donts": ["Do not use competing focus colors.", "Do not clip controls at the supported window floor."]
+  }
+}

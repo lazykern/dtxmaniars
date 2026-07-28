@@ -2929,6 +2929,7 @@ dependencies = [
 name = "dtx-ui"
 version = "0.0.0"
 dependencies = [
+ "accesskit",
  "bevy",
  "bevy_tweening",
  "chrono",

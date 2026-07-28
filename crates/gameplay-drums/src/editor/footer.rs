@@ -4,6 +4,7 @@
 //! surface open and despawned on close.
 
 use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
 use dtx_ui::widget::nav_legend::{
     MouseGesture, PromptAction, PromptBar, PromptBarBundle, PromptDevices, PromptSpec,
     PromptTrigger,
@@ -50,11 +51,25 @@ pub(super) fn plugin(app: &mut App) {
             Update,
             (
                 spawn_footer_on_open.run_if(resource_changed::<EditorOpen>),
+                sync_footer_inset,
                 (update_footer_desc, sync_footer_prompts).run_if(super::editor_open),
             )
                 .run_if(in_state(game_shell::AppState::Performance)),
         )
         .add_systems(OnExit(game_shell::AppState::Performance), despawn_footer);
+}
+
+fn sync_footer_inset(
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut descriptions: Query<&mut Node, With<FooterDescText>>,
+) {
+    let Ok(window) = windows.single() else { return };
+    let inset = Val::Px(super::chrome::left_panel_width(window.width()));
+    for mut node in &mut descriptions {
+        if node.margin.left != inset {
+            node.margin.left = inset;
+        }
+    }
 }
 
 /// Device-aware footer prompts. Keyboard chips render the configured system

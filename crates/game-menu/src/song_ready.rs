@@ -224,7 +224,21 @@ pub struct ReadyLayout {
 }
 
 pub fn ready_layout(viewport_width: f32) -> ReadyLayout {
-    if viewport_width <= 1280.0 {
+    if viewport_width <= 1100.0 {
+        // Fits the supported 1024px logical-width floor without clipping.
+        // The central card keeps enough room for jacket, difficulty, and
+        // metadata while the option cards become concise instrument modules.
+        ReadyLayout {
+            widths: [104.0, 96.0, 500.0, 112.0, 148.0],
+            gap: 8.0,
+            edge_peek_px: 0.0,
+            rows: 1,
+            jacket_width: 116.0,
+            difficulty_width: 140.0,
+            metadata_min_width: 188.0,
+            content_gap: 8.0,
+        }
+    } else if viewport_width <= 1280.0 {
         ReadyLayout {
             widths: [142.0, 128.0, 610.0, 158.0, 190.0],
             gap: 10.0,
@@ -2347,7 +2361,7 @@ mod tests {
 
     #[test]
     fn adaptive_layout_keeps_five_cards_on_one_line_and_center_largest() {
-        for width in [1280.0, 1920.0] {
+        for width in [1024.0, 1280.0, 1920.0] {
             let layout = ready_layout(width);
             assert_eq!(layout.widths.len(), 5);
             assert!(layout.widths[2] > layout.widths[0]);
@@ -2359,7 +2373,10 @@ mod tests {
                 + layout.difficulty_width
                 + layout.metadata_min_width;
             assert!(occupied <= central_inner);
+            let total = layout.widths.iter().sum::<f32>() + layout.gap * 4.0;
+            assert!(total <= width);
         }
+        assert_eq!(ready_layout(1024.0).edge_peek_px, 0.0);
         assert!(ready_layout(1280.0).edge_peek_px > 0.0);
         assert_eq!(ready_layout(1920.0).edge_peek_px, 0.0);
     }
