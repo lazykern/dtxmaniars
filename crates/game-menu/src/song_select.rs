@@ -22,7 +22,7 @@
 //! - On AppState::SongSelect OnEnter: if SongDb is empty, scan default dir.
 //! - On row select change: trigger BGM preview via `dtx-audio::play_bgm`.
 //! - On OnExit: stop BGM.
-//! - TAB key cycles sort mode.
+//! - TAB key (or clicking the SORT chip) cycles sort mode.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -466,6 +466,11 @@ pub struct SongSelectEntity;
 #[derive(Component)]
 struct SongWheelContent;
 
+/// Latest library-import notice mirrored onto Song Select so archive
+/// drag-drop feedback is visible outside Settings > Library.
+#[derive(Component)]
+struct ImportNoticeText;
+
 /// The 1280×720 reference-space stage; scaled to fill the window by
 /// `scale_song_select_stage`.
 #[derive(Component)]
@@ -491,6 +496,10 @@ struct SearchText;
 struct SearchBox;
 #[derive(Component)]
 struct SortChipText;
+/// Clickable SORT chip in the top bar: click cycles the sort mode, exactly
+/// like the Tab / `NextTab` verb path.
+#[derive(Component)]
+struct SortChip;
 /// Compact state of discovery filters and measured library work.
 #[derive(Component)]
 struct DiscoverySummary;
@@ -594,6 +603,7 @@ pub fn plugin(app: &mut App) {
                 reset_wheel_spring,
                 reset_song_select_focus,
                 spawn_song_select,
+                spawn_import_notice,
             )
                 .chain(),
         )
@@ -637,6 +647,8 @@ pub fn plugin(app: &mut App) {
                     .after(song_select_pointer_input)
                     .before(PromptBarUpdateSet),
                 render_song_select_focus,
+                sort_chip_hover_feedback,
+                sync_import_notice,
                 update_discovery_summary,
                 (search_input, render_search_on_change).chain(),
                 wheel_layout_system,
@@ -934,6 +946,8 @@ fn spawn_song_select(
                                 });
                             chips
                                 .spawn((
+                                    SortChip,
+                                    Button,
                                     Node {
                                         padding: UiRect::axes(Val::Px(10.0), Val::Px(3.0)),
                                         ..default()
@@ -1079,6 +1093,11 @@ fn spawn_song_select(
                             left: Val::Px(216.0),
                             top: Val::Px(344.0),
                             width: Val::Px(396.0),
+                            // Reserve the prompt-bar row at the window
+                            // bottom: at large Text Scale the difficulty
+                            // ladder otherwise grows under the prompts.
+                            bottom: Val::Px(44.0),
+                            overflow: Overflow::clip_y(),
                             flex_direction: FlexDirection::Row,
                             column_gap: Val::Px(8.0),
                             ..default()
@@ -1186,7 +1205,10 @@ fn spawn_wheel_rows(
                 ..default()
             },
             BackgroundColor(t.stage_panel_bg),
-            Text::new(empty_result_text(filters)),
+            Text::new(empty_result_text(
+                filters,
+                &game_settings::pages::library::resolved_library_root(db),
+            )),
             Theme::font(16.0),
             dtx_ui::SemanticText(dtx_ui::TypographyRole::Body),
             TextColor(t.text_secondary),
@@ -1312,9 +1334,66 @@ fn spawn_wheel_rows(
     }
 }
 
-fn empty_result_text(filters: &DiscoveryFilters) -> String {
+/// Spawn the (initially empty) import-notice line for [`sync_import_notice`].
+fn spawn_import_notice(mut commands: Commands, theme: Res<ThemeResource>) {
+    commands.spawn((
+        SongSelectEntity,
+        ImportNoticeText,
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(60.0),
+            bottom: Val::Px(96.0),
+            max_width: Val::Px(720.0),
+            ..default()
+        },
+        Text::new(String::new()),
+        Theme::font(14.0),
+        dtx_ui::SemanticText(dtx_ui::TypographyRole::Hint),
+        TextColor(theme.0.text_secondary),
+    ));
+}
+
+/// Mirror the newest library notice (import start/result, rejected drops)
+/// onto Song Select. Text and color writes are equality-guarded: unconditional
+/// per-frame writes re-shape text and leak glyph atlases (see the convention
+/// in dtx-ui `typography.rs`).
+fn sync_import_notice(
+    library: Option<Res<game_settings::pages::library::LibraryPageState>>,
+    theme: Res<ThemeResource>,
+    mut labels: Query<(&mut Text, &mut TextColor), With<ImportNoticeText>>,
+) {
+    use game_settings::pages::library_import::LibraryNoticeTone;
+    let Some(library) = library else {
+        return;
+    };
+    let Ok((mut text, mut color)) = labels.single_mut() else {
+        return;
+    };
+    let (latest, tone) = library
+        .notices
+        .last()
+        .map(|notice| (notice.text.as_str(), notice.tone))
+        .unwrap_or(("", LibraryNoticeTone::Success));
+    let t = theme.0;
+    let target = match tone {
+        LibraryNoticeTone::Success => t.clear_green,
+        LibraryNoticeTone::Warning => t.select_yellow,
+        LibraryNoticeTone::Error => t.judgment_miss,
+    };
+    if text.0 != latest {
+        latest.clone_into(&mut text.0);
+    }
+    if color.0 != target {
+        color.0 = target;
+    }
+}
+
+fn empty_result_text(filters: &DiscoveryFilters, song_dir: &Path) -> String {
     if filters == &DiscoveryFilters::default() {
-        "No songs found. Open Settings > Library to rescan or import an archive.".into()
+        format!(
+            "No songs found. Drop a .zip or .7z song archive anywhere in this window to import,\nor add song folders under {} and rescan in Settings > Library.",
+            song_dir.display()
+        )
     } else {
         format!(
             "no results for {}\npress Ctrl+0 to reset filters, or adjust search",
@@ -1325,13 +1404,18 @@ fn empty_result_text(filters: &DiscoveryFilters) -> String {
 
 /// Drive the wheel spring toward the selected index and lay out rows.
 /// The selected row's yellow glow pulses in time with the previewed
-/// song's BPM (audio-reactive, spec 2026-07-05).
+/// song's BPM (audio-reactive, spec 2026-07-05). Under reduced motion the
+/// wheel snaps straight to the target (selection still lands instantly) and
+/// the glow holds steady; all per-frame writes are equality-guarded so a
+/// settled wheel marks nothing `Changed`.
+#[allow(clippy::too_many_arguments)]
 fn wheel_layout_system(
     time: Res<Time>,
     selection: Res<Selection>,
     selection_state: Res<SongSelectSelection>,
     db: Res<SongDb>,
     theme: Res<ThemeResource>,
+    policy: Option<Res<dtx_ui::AccessibilityPolicy>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     mut spring: ResMut<WheelSpring>,
     mut phase: Local<f32>,
@@ -1345,19 +1429,39 @@ fn wheel_layout_system(
     )>,
 ) {
     let t = theme.0;
-    spring.0.set_target(selection.folder as f32);
-    spring.0.tick(time.delta_secs());
+    let reduced = policy
+        .as_deref()
+        .is_some_and(|policy| policy.motion_decision() == dtx_ui::MotionDecision::Reduced);
+    let target = selection.folder as f32;
+    if spring.0.target != target {
+        spring.0.set_target(target);
+    }
+    if !spring.0.settled() {
+        if reduced {
+            // Snap: the selection change itself must land instantly; only the
+            // decorative spring is dropped.
+            spring.0.value = target;
+            spring.0.velocity = 0.0;
+        } else {
+            spring.0.tick(time.delta_secs());
+        }
+    }
     let center = spring.0.value;
 
-    // Advance the beat phase using the selected chart's BPM.
-    let bpm = selection
-        .chart_index(&selection_state)
-        .and_then(|i| db.songs.get(i))
-        .and_then(|s| s.bpm)
-        .unwrap_or(120.0)
-        .max(1.0);
-    *phase = (*phase + time.delta_secs() * bpm / 60.0).rem_euclid(1.0);
-    let glow = 0.30 + 0.25 * (1.0 - *phase).powi(2);
+    // Advance the beat phase using the selected chart's BPM; frozen at the
+    // glow baseline under reduced motion.
+    let glow = if reduced {
+        0.30
+    } else {
+        let bpm = selection
+            .chart_index(&selection_state)
+            .and_then(|i| db.songs.get(i))
+            .and_then(|s| s.bpm)
+            .unwrap_or(120.0)
+            .max(1.0);
+        *phase = (*phase + time.delta_secs() * bpm / 60.0).rem_euclid(1.0);
+        0.30 + 0.25 * (1.0 - *phase).powi(2)
+    };
 
     // Wheel container height in REF units (stage stretches to the
     // window, wheel stretches between its top/bottom anchors).
@@ -1370,28 +1474,49 @@ fn wheel_layout_system(
     for (row, mut node, mut vis, mut border, mut shadow, mut bg) in &mut rows {
         let offset = row.index as f32 - center;
         if offset.abs() > (VISIBLE_HALF as f32 + 1.0) {
-            *vis = Visibility::Hidden;
+            vis.set_if_neq(Visibility::Hidden);
             continue;
         }
-        *vis = Visibility::Visible;
+        vis.set_if_neq(Visibility::Visible);
         let g = row_geometry(offset);
-        node.top = Val::Px(wheel_h / 2.0 + g.center_y - g.height / 2.0);
-        node.left = Val::Px(g.indent);
-        node.height = Val::Px(g.height);
+        let top = Val::Px(wheel_h / 2.0 + g.center_y - g.height / 2.0);
+        let left = Val::Px(g.indent);
+        let height = Val::Px(g.height);
+        if node.top != top {
+            node.top = top;
+        }
+        if node.left != left {
+            node.left = left;
+        }
+        if node.height != height {
+            node.height = height;
+        }
         let selected = offset.abs() < 0.5;
         if selected {
-            *border = BorderColor::all(t.select_yellow);
-            *shadow = BoxShadow::new(
+            let want_border = BorderColor::all(t.select_yellow);
+            if *border != want_border {
+                *border = want_border;
+            }
+            let want_shadow = BoxShadow::new(
                 t.select_yellow.with_alpha(glow),
                 Val::Px(0.0),
                 Val::Px(0.0),
                 Val::Px(2.0),
                 Val::Px(14.0),
             );
-        } else {
+            if *shadow != want_shadow {
+                *shadow = want_shadow;
+            }
+        } else if *border != BorderColor::all(t.stage_panel_border) {
+            // Border color proxies the whole unselected style (it is always
+            // written together with the cleared shadow), so an already
+            // unselected row writes nothing.
             set_panel_selected(&t, false, &mut border, &mut shadow);
         }
-        bg.0 = t.stage_panel_bg.with_alpha(0.93 * g.alpha);
+        let want_bg = t.stage_panel_bg.with_alpha(0.93 * g.alpha);
+        if bg.0 != want_bg {
+            bg.0 = want_bg;
+        }
     }
 }
 
@@ -1774,6 +1899,7 @@ fn song_select_prompt_spec(focus: SongSelectFocus) -> PromptSpec {
         PromptAction::new("Focus", [PromptTrigger::Mouse(MouseGesture::Click)]).with_devices(mouse),
         PromptAction::new("Change", [PromptTrigger::Mouse(MouseGesture::Wheel)])
             .with_devices(mouse),
+        PromptAction::new("Sort", [PromptTrigger::Mouse(MouseGesture::Click)]).with_devices(mouse),
     ]);
     PromptSpec::new(actions)
 }
@@ -1858,6 +1984,7 @@ fn open_song_ready(
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 fn song_select_pointer_input(
     mut wheel_events: MessageReader<bevy::input::mouse::MouseWheel>,
     mut mouse_intents: MessageWriter<MouseIntent>,
@@ -1865,9 +1992,10 @@ fn song_select_pointer_input(
     row_hover: Query<&Interaction, With<WheelRow>>,
     difficulties: Query<(&Interaction, &DifficultySlotPanel), Changed<Interaction>>,
     difficulty_hover: Query<&Interaction, With<DifficultySlotPanel>>,
+    sort_chips: Query<&Interaction, (With<SortChip>, Changed<Interaction>)>,
     mut focus: ResMut<SongSelectFocus>,
     mut selection: ResMut<Selection>,
-    selection_state: Res<SongSelectSelection>,
+    mut selection_state: ResMut<SongSelectSelection>,
     db: Res<SongDb>,
     mut ready: ResMut<crate::song_ready::SongReadyState>,
     mut draft: ResMut<crate::song_ready::ReadyConfigDraft>,
@@ -1878,6 +2006,15 @@ fn song_select_pointer_input(
         return;
     }
     let mut mouse_intent = false;
+    // SORT chip click: same effect as the Tab / `NextTab` verb arm in
+    // `song_select_nav_consumer`.
+    for interaction in &sort_chips {
+        if *interaction == Interaction::Pressed {
+            mouse_intent = true;
+            selection_state.sort_mode = selection_state.sort_mode.next();
+            selection_state.dirty = true;
+        }
+    }
     for (interaction, row) in &rows {
         if *interaction == Interaction::Pressed {
             mouse_intent = true;
@@ -1954,6 +2091,23 @@ fn song_select_pointer_input(
     }
     if mouse_intent {
         mouse_intents.write(MouseIntent);
+    }
+}
+
+/// Hover/press feedback for the SORT chip, consistent with the other clickable
+/// top-bar elements: the solid amber dims slightly while the pointer is over it.
+fn sort_chip_hover_feedback(
+    theme: Res<ThemeResource>,
+    mut chips: Query<(&Interaction, &mut BackgroundColor), (With<SortChip>, Changed<Interaction>)>,
+) {
+    for (interaction, mut bg) in &mut chips {
+        let want = match interaction {
+            Interaction::None => theme.0.select_yellow,
+            Interaction::Hovered | Interaction::Pressed => theme.0.select_yellow.with_alpha(0.8),
+        };
+        if bg.0 != want {
+            bg.0 = want;
+        }
     }
 }
 
@@ -2680,6 +2834,47 @@ mod tests {
     }
 
     #[test]
+    fn sort_chip_click_cycles_sort_like_tab() {
+        let mut world = World::new();
+        world.init_resource::<Messages<bevy::input::mouse::MouseWheel>>();
+        world.init_resource::<Messages<game_shell::MouseIntent>>();
+        world.init_resource::<SongSelectFocus>();
+        world.init_resource::<Selection>();
+        world.init_resource::<SongSelectSelection>();
+        world.init_resource::<SongDb>();
+        world.init_resource::<crate::song_ready::SongReadyState>();
+        world.init_resource::<crate::song_ready::ReadyConfigDraft>();
+        world.init_resource::<crate::song_ready::ReadyActionCapture>();
+        let chip = world.spawn((Interaction::Hovered, SortChip)).id();
+
+        // Hover alone must not sort or report intent.
+        world
+            .run_system_once(song_select_pointer_input)
+            .expect("pointer system runs for chip hover");
+        assert_eq!(
+            world.resource::<SongSelectSelection>().sort_mode,
+            SortMode::default(),
+        );
+
+        // Click cycles the sort mode exactly like the Tab / NextTab verb path
+        // and reports mouse intent for the prompt-source switch.
+        world.entity_mut(chip).insert(Interaction::Pressed);
+        world
+            .run_system_once(song_select_pointer_input)
+            .expect("pointer system runs for chip press");
+        let state = world.resource::<SongSelectSelection>();
+        assert_eq!(state.sort_mode, SortMode::default().next());
+        assert!(state.dirty, "sort change must trigger recompute");
+        assert_eq!(
+            world
+                .resource_mut::<Messages<game_shell::MouseIntent>>()
+                .drain()
+                .count(),
+            1,
+        );
+    }
+
+    #[test]
     fn song_select_wheel_over_empty_space_does_not_report_mouse_intent() {
         let mut world = World::new();
         world.init_resource::<Messages<bevy::input::mouse::MouseWheel>>();
@@ -2760,17 +2955,17 @@ mod tests {
             favorites_only: true,
             ..default()
         };
-        let text = empty_result_text(&filters);
+        let text = empty_result_text(&filters, Path::new("/songs"));
         assert!(text.contains("Favorites"));
         assert!(text.contains("Ctrl+0"));
     }
 
     #[test]
-    fn empty_library_routes_scan_and_import_to_settings() {
-        assert_eq!(
-            empty_result_text(&DiscoveryFilters::default()),
-            "No songs found. Open Settings > Library to rescan or import an archive."
-        );
+    fn empty_library_offers_drag_drop_and_names_the_song_dir() {
+        let text = empty_result_text(&DiscoveryFilters::default(), Path::new("/songs"));
+        assert!(text.contains("Drop a .zip or .7z song archive anywhere in this window"));
+        assert!(text.contains("/songs"));
+        assert!(text.contains("Settings > Library"));
     }
 
     #[test]

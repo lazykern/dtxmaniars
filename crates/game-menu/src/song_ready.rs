@@ -602,7 +602,10 @@ fn manage_song_ready_ui(
                 overflow: Overflow::clip(),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.88)),
+            // Opaque backdrop: the ready modal is a full-screen takeover, and
+            // a translucent scrim left song select's prompt bar and
+            // play-history text readable through the modal.
+            BackgroundColor(t.stage_bg),
             GlobalZIndex(15),
         ))
         .with_children(|root| {
@@ -738,6 +741,7 @@ fn spawn_option_card(
                             BorderColor::all(t.stage_panel_border),
                             Text::new(label),
                             Theme::font(11.0),
+                            dtx_ui::AccessibleText,
                             TextColor(t.text_primary),
                         ));
                     }
@@ -770,6 +774,7 @@ fn spawn_option_card(
                         BorderColor::all(t.text_secondary),
                         Text::new(label),
                         Theme::font(18.0),
+                        dtx_ui::AccessibleText,
                         TextColor(t.text_primary),
                     ));
                 }

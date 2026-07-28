@@ -78,9 +78,9 @@ pub fn home_readiness_rows(
         (dtx_input::MidiGameplay::Ready, dtx_input::ThroneStatus::Ready) => "Ready",
         (dtx_input::MidiGameplay::NoDevice, _) => "No MIDI device",
         (dtx_input::MidiGameplay::DeviceUnavailable, _) => "Device unavailable",
-        (dtx_input::MidiGameplay::NoProfileLanes, _) => "Gameplay lanes incomplete",
-        (_, dtx_input::ThroneStatus::Incomplete { .. }) => "Throne controls incomplete",
-        (_, dtx_input::ThroneStatus::NoMidi) => "Throne controls unavailable",
+        (dtx_input::MidiGameplay::NoProfileLanes, _) => "Gameplay lanes unbound — bind pads in MANAGE",
+        (_, dtx_input::ThroneStatus::Incomplete { .. }) => "Throne (kit nav) pads not fully bound",
+        (_, dtx_input::ThroneStatus::NoMidi) => "Throne (kit nav) pads unavailable",
     };
     vec![
         HomeReadinessRow {
@@ -371,7 +371,7 @@ fn spawn_home(mut commands: Commands, theme: Res<ThemeResource>, panel: Res<Home
                                     ..default()
                                 },
                                 BackgroundColor(if row.ready {
-                                    t.judgment_perfect
+                                    t.clear_green
                                 } else {
                                     t.select_yellow
                                 }),
@@ -482,6 +482,7 @@ fn spawn_exit_dialog(root: &mut ChildSpawnerCommands, t: &Theme) {
                                     ExitDialogLabel,
                                     Text::new(label),
                                     Theme::font(18.0),
+                                    dtx_ui::AccessibleText,
                                     TextColor(t.text_primary),
                                 ));
                             });

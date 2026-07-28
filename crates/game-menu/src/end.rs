@@ -41,6 +41,7 @@ fn spawn_end(
         children![(
             Text::new("Thanks for playing"),
             Theme::title_font(),
+            dtx_ui::SemanticText(dtx_ui::TypographyRole::Display),
             TextColor(t.text_primary),
         )],
     ));

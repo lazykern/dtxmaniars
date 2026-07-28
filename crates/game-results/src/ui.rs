@@ -478,7 +478,7 @@ fn spawn_stats_panel(
             let lane = analysis
                 .report
                 .weakest_lane
-                .map(|lane| format!("lane {}", lane.lane + 1))
+                .map(|lane| lane_name(lane.lane))
                 .unwrap_or_else(|| "timing".into());
             right.spawn(reveal_text(
                 format!(
@@ -491,6 +491,14 @@ fn spawn_stats_panel(
             ));
         }
     });
+}
+
+/// Real pad name ("SD", "HH", …) for a recorded lane index; L<n> fallback.
+fn lane_name(lane: u8) -> String {
+    gameplay_drums::lane_map::lane_channel(lane)
+        .and_then(dtx_core::EChannel::short_name)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("L{}", lane + 1))
 }
 
 fn chart_time_label(ms: i64) -> String {
@@ -513,7 +521,7 @@ fn details_text(analysis: &ResultAnalysis) -> String {
     };
     let spread = report
         .spread_ms
-        .map(|value| format!("{value}ms MAD"))
+        .map(|value| format!("±{value}ms typical deviation (MAD)"))
         .unwrap_or_else(|| "no spread".into());
     let lanes = if report.lane_weaknesses.is_empty() {
         "no lane evidence".into()
@@ -521,7 +529,7 @@ fn details_text(analysis: &ResultAnalysis) -> String {
         report
             .lane_weaknesses
             .iter()
-            .map(|lane| format!("L{} {:.0}%", lane.lane + 1, lane.average_weight * 100.0))
+            .map(|lane| format!("{} {:.0}%", lane_name(lane.lane), lane.average_weight * 100.0))
             .collect::<Vec<_>>()
             .join(" · ")
     };
@@ -1141,6 +1149,14 @@ mod tests {
     #[test]
     fn pct_zero_total_is_zero() {
         assert_eq!(pct(1, 0), 0.0);
+    }
+
+    #[test]
+    fn lane_name_maps_recorded_lanes_to_pad_names() {
+        assert_eq!(lane_name(0), "HH");
+        assert_eq!(lane_name(1), "SD");
+        assert_eq!(lane_name(9), "LC");
+        assert_eq!(lane_name(99), "L100");
     }
 
     #[test]

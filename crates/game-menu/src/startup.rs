@@ -31,11 +31,13 @@ fn spawn_startup(mut commands: Commands, theme: Res<ThemeResource>) {
             (
                 Text::new("DTXManiaRS"),
                 Theme::title_font(),
+                dtx_ui::SemanticText(dtx_ui::TypographyRole::Display),
                 TextColor(t.text_primary),
             ),
             (
                 Text::new("Loading..."),
                 Theme::body_font(),
+                dtx_ui::SemanticText(dtx_ui::TypographyRole::Body),
                 TextColor(t.text_secondary),
             ),
         ],

@@ -163,8 +163,24 @@ fn load_failure_for(chart: &Chart) -> Option<String> {
         .then(|| "selected conditional branch contains no playable drum chips".to_string())
 }
 
+/// Long enough to read the one-line failure reason; Esc/SD skips the wait.
 const fn failure_hold_seconds() -> f64 {
-    2.5
+    4.0
+}
+
+/// Player-facing failure line: first line of the fatal error + chart file
+/// name (full error stays in the log).
+fn failed_status(fatal: Option<&str>, path: Option<&std::path::Path>) -> String {
+    let reason = fatal
+        .and_then(|fatal| fatal.lines().next())
+        .unwrap_or("unknown error");
+    match path.and_then(|path| path.file_name()) {
+        Some(file) => format!(
+            "Load failed: {reason} ({}). Returning to song select.",
+            file.to_string_lossy()
+        ),
+        None => format!("Load failed: {reason}. Returning to song select."),
+    }
 }
 
 fn warning_hold_seconds(warnings: &[LoadProblem]) -> f64 {
@@ -781,7 +797,13 @@ fn watch_cancel_key(
         actions.clear();
         return;
     }
-    if actions.read().any(|action| action.verb == SystemVerb::Back) {
+    // Drain fully — `.any()` short-circuits and leaves the rest of the batch
+    // unread to replay next frame (repo convention, see pause::drain_verb).
+    let mut back = false;
+    for action in actions.read() {
+        back |= action.verb == SystemVerb::Back;
+    }
+    if back {
         info!("SongLoading: cancel requested — cancelling load");
         cancel.0 = true;
     }
@@ -857,6 +879,7 @@ fn update_status_text(
     progress: Res<LoadingProgress>,
     required: Res<RequiredAudio>,
     diagnostics: Res<LoadDiagnostics>,
+    selected: Res<SelectedSong>,
     mut status_query: Query<&mut Text, With<LoadingStatusText>>,
     mut bar: Query<&mut Node, With<LoadingBarFill>>,
 ) {
@@ -892,13 +915,14 @@ fn update_status_text(
             ),
             LoadSupport::Rejected { .. } => "rejected — returning to song select".to_string(),
         },
-        LoadPhase::Failed => diagnostics
-            .fatal
-            .clone()
-            .unwrap_or_else(|| "failed — returning to song select".to_string()),
+        LoadPhase::Failed => failed_status(diagnostics.fatal.as_deref(), selected.0.as_deref()),
     };
     for mut text in &mut status_query {
-        *text = Text::new(status.clone());
+        // Equality guard: unconditional Text writes re-shape every frame and
+        // leak glyph atlases (see dtx-ui typography.rs).
+        if text.0 != status {
+            *text = Text::new(status.clone());
+        }
     }
 }
 
@@ -1078,6 +1102,21 @@ mod tests {
     }
 
     #[test]
+    fn failed_status_names_reason_first_line_and_file() {
+        assert_eq!(
+            failed_status(
+                Some("bad header\nlong debug dump"),
+                Some(std::path::Path::new("/songs/album/song.dtx")),
+            ),
+            "Load failed: bad header (song.dtx). Returning to song select."
+        );
+        assert_eq!(
+            failed_status(None, None),
+            "Load failed: unknown error. Returning to song select."
+        );
+    }
+
+    #[test]
     fn load_policy_rejects_empty_chart_and_accepts_playable_drums() {
         assert!(load_failure_for(&Chart::default()).is_some());
         let playable = Chart {
@@ -1094,7 +1133,7 @@ mod tests {
 
     #[test]
     fn load_policy_uses_readable_failure_and_warning_holds() {
-        assert_eq!(failure_hold_seconds(), 2.5);
+        assert_eq!(failure_hold_seconds(), 4.0);
         assert_eq!(
             warning_hold_seconds(&[LoadProblem {
                 kind: LoadProblemKind::ParserWarning,
